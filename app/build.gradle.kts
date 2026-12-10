@@ -210,3 +210,6 @@ tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(sign
 tasks.withType<Test>().configureEach {
     inputs.file(rootProject.file("licenses/THIRD_PARTY_NOTICES.md")).withPropertyName("thirdPartyNotices")
 }
+
+// Mika Plus: номер сборки форка поверх версии автора (см. plus.gradle)
+apply(from = "plus.gradle")

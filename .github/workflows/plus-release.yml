@@ -1,0 +1,141 @@
+name: Mika Plus Release
+
+# Форк ambartsumov/Mika: подтягивает последний релиз автора (wangzan101/Mika), вливает его в ветку plus
+# с нашими доработками, собирает и подписывает APK и публикует релиз v<версия автора>.<N>.
+# Встроенный обновлятель (about/MikaLinks.kt) смотрит на релизы этого форка.
+# Конфликт при слиянии — сборка падает, ничего не публикуется, на телефоне остаётся прежняя версия.
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Собрать даже если ничего не изменилось"
+        type: boolean
+        default: false
+  push:
+    branches: [plus]
+    paths-ignore: ["**.md", "docs/**"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mika-plus-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: wangzan101/Mika
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: plus
+          fetch-depth: 0
+
+      - name: Merge latest upstream release
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "mika-plus-bot"
+          git config user.email "mika-plus-bot@users.noreply.github.com"
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch --no-tags upstream "refs/tags/$tag:refs/tags/upstream/$tag"
+          if git merge-base --is-ancestor "upstream/$tag" HEAD; then
+            echo "already contains upstream $tag"
+          elif ! git merge --no-edit -m "Merge upstream $tag" "upstream/$tag"; then
+            git diff --name-only --diff-filter=U | sed 's/^/::error::conflict in /'
+            git merge --abort
+            exit 1
+          fi
+          echo "upstream_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to release
+        id: plan
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force || false }}
+          SHA: ${{ steps.sync.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base=$(sed -nE 's/^\s*versionName = "([0-9.]+)"/\1/p' app/build.gradle.kts | head -1)
+          test -n "$base"
+          # тело релиза хранит коммит, из которого он собран: тот же коммит — публиковать нечего
+          last_body=$(gh release view --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null || true)
+          if [[ "$FORCE" != "true" ]] && grep -q "commit: $SHA" <<<"$last_body"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "nothing new since last release"; exit 0
+          fi
+          n=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' \
+                | sed -nE "s/^v${base//./\\.}\.([0-9]+)$/\1/p" | sort -n | tail -1)
+          n=$(( ${n:-0} + 1 ))
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "build=$n" >> "$GITHUB_OUTPUT"
+          echo "version=$base.$n" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v6
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v6
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          cache-provider: basic
+
+      - name: Unit tests and release build
+        if: steps.plan.outputs.skip == 'false'
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease -PplusBuild=${{ steps.plan.outputs.build }} --stacktrace
+
+      - name: Sign APKs
+        if: steps.plan.outputs.skip == 'false'
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.MIKA_PLUS_KEYSTORE }}
+          KS_PASS: ${{ secrets.MIKA_PLUS_KS_PASS }}
+          KEY_ALIAS: ${{ secrets.MIKA_PLUS_KEY_ALIAS }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          ks="$RUNNER_TEMP/plus.jks"
+          base64 -d <<<"$KEYSTORE_B64" > "$ks"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          out=app/build/outputs/apk/release
+          mkdir -p dist
+          for pair in "universal:Mika-v$VERSION.apk" "arm64-v8a:Mika-v$VERSION-arm64.apk"; do
+            abi=${pair%%:*}; name=${pair#*:}
+            "$signer" sign --ks "$ks" --ks-pass env:KS_PASS --ks-key-alias "$KEY_ALIAS" \
+              --out "dist/$name" "$out/app-$abi-release-unsigned.apk"
+            "$signer" verify "dist/$name"
+          done
+          rm -f dist/*.idsig "$ks"
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Push merged branch
+        if: steps.plan.outputs.skip == 'false'
+        run: git push origin HEAD:plus
+
+      - name: Publish release
+        if: steps.plan.outputs.skip == 'false'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.sync.outputs.upstream_tag }}
+          SHA: ${{ steps.sync.outputs.sha }}
+        run: |
+          set -euo pipefail
+          notes=$(printf 'Mika Plus %s\n\nupstream: %s (https://github.com/%s/releases/tag/%s)\ncommit: %s\n' \
+            "$VERSION" "$TAG" "$UPSTREAM" "$TAG" "$SHA")
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$SHA" \
+            --title "Mika Plus v$VERSION" --notes "$notes" --latest

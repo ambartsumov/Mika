@@ -1,0 +1,12 @@
+// Mika Plus (форк ambartsumov/Mika): версия сборки поверх версии автора.
+// CI передаёт -PplusBuild=<N>: versionName = <версия автора>.<N>, versionCode = <код автора> * 1000 + N.
+// Так любая сборка форка новее релиза автора, на котором основана, но старше следующего релиза автора,
+// и встроенный обновлятель (AppVersion.compare сравнивает числа по частям) понимает порядок.
+// Без -PplusBuild ничего не меняется: локальные и upstream-сборки идут как у автора.
+def plusBuild = providers.gradleProperty("plusBuild").orNull
+if (plusBuild != null) {
+    def n = plusBuild.toInteger()
+    if (n < 1 || n > 999) throw new GradleException("plusBuild must be 1..999, got $n")
+    android.defaultConfig.versionName = "${android.defaultConfig.versionName}.$n"
+    android.defaultConfig.versionCode = android.defaultConfig.versionCode * 1000 + n
+}
