@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "slavik.plus",
+  "name": "Славик Plus",
+  "version": "1.0.0",
+  "kind": "capability",
+  "minApp": "0.1.46",
+  "author": "Mika Plus",
+  "description": "Навыки под Славика: утренняя и вечерняя сводка, ответы в мессенджерах в его стиле, режимы сна/учёбы/дороги, «скинь на ноут». Ставится вместе с Mika Plus.",
+  "permissions": [],
+  "skills": [
+    {"name": "svodka", "path": "skills/svodka", "display": "Сводка дня"},
+    {"name": "otvet-za-menya", "path": "skills/otvet-za-menya", "display": "Ответить за Славика"},
+    {"name": "rezhimy", "path": "skills/rezhimy", "display": "Режимы: сон, учёба, дорога"},
+    {"name": "na-nout", "path": "skills/na-nout", "display": "Скинуть на ноут"}
+  ]
+}

@@ -18,7 +18,10 @@ import com.wangzan101.mika.ui.MainActivity
  */
 object Plus {
     fun install(app: Application) {
-        (app as? com.wangzan101.mika.MikaApp)?.let { mika -> runCatching { PlusPersona.seed(mika) } }
+        (app as? com.wangzan101.mika.MikaApp)?.let { mika ->
+            runCatching { PlusPersona.seed(mika) }
+            PlusPlugin.ensureInstalled(mika)
+        }
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 if (activity !is MainActivity) return
