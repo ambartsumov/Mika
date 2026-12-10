@@ -93,7 +93,7 @@ internal object UpdateProbe {
         prefix: String,
         client: OkHttpClient = testClient,
         apiUrl: String = MikaLinks.LATEST_RELEASE_API,
-        releasesUrl: String = MikaLinks.RELEASES,
+        releasesUrl: String = MikaLinks.UPDATES,
         timeoutMs: Long = 12_000L,
     ): ReleaseInfo? = withTimeoutOrNull(timeoutMs) {
         try {

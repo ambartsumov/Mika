@@ -16,6 +16,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
  */
 object DownloadUrls {
     private val release = "${MikaLinks.RELEASES}/download/".toHttpUrl()
+    // Mika Plus: обновления приходят из релизов форка, голосовые пакеты — по-прежнему из релизов автора
+    private val releases = listOf(release, "${MikaLinks.UPDATES}/download/".toHttpUrl())
     private val commit = "[0-9a-f]{40}"
     /** 上游主机和它的固定提交路径形式:`/<作者>/<仓库>/resolve/<提交>/…`、`/<作者>/<仓库>/<提交>/…`。 */
     private val upstream = mapOf(
@@ -27,8 +29,7 @@ object DownloadUrls {
     fun requireRelease(url: String, suffix: String?) {
         val parsed = url.toHttpUrl()
         requireHttps(parsed)
-        require(parsed.host == release.host)
-        require(parsed.encodedPath.startsWith(release.encodedPath))
+        require(releases.any { parsed.host == it.host && parsed.encodedPath.startsWith(it.encodedPath) })
         requireSuffix(parsed, suffix)
     }
 

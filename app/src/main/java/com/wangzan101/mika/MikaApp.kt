@@ -771,6 +771,8 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
         // 最先装上:之后的启动工作出错也有记录;顺带补记系统记下的上次退出(ANR、native 崩溃、低内存),数一下是不是连着崩
         t.step("log init") { MikaLog.init(filesDir) }
         t.step("crash guard") { com.wangzan101.mika.diag.CrashGuard.install(this) }
+        // Mika Plus: «Эй, Мика», CheapRouter и прочие доработки форка (см. plus/Plus.kt)
+        com.wangzan101.mika.plus.Plus.install(this)
         // 环形日志定期落盘(没有新的就不写)
         scope.launch(Dispatchers.IO) {
             while (true) {

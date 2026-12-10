@@ -7,8 +7,9 @@ object MikaLinks {
     const val REPO = "https://github.com/wangzan101/Mika"
     const val REPO_LABEL = "github.com/wangzan101/Mika"
     const val README = "$REPO#readme"
-    // Mika Plus: обновления берутся из форка, где CI собирает релизы автора вместе с нашими доработками
-    const val RELEASES = "https://github.com/ambartsumov/Mika/releases"
+    const val RELEASES = "$REPO/releases"
+    /** Mika Plus: релизы форка (сборки автора + наши доработки); отсюда проверяются и скачиваются обновления. */
+    const val UPDATES = "https://github.com/ambartsumov/Mika/releases"
     const val NEW_ISSUE = "$REPO/issues/new"
     const val X = "https://x.com/wangzan101"
     const val X_HANDLE = "@wangzan101"

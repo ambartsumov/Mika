@@ -72,7 +72,10 @@ class NetProxy(private val source: () -> String) {
 
     /** 按 [builder] 建一个走这里代理设置的客户端;它的连接池会在设置改了时清掉空闲连接。 */
     fun client(builder: OkHttpClient.Builder = OkHttpClient.Builder()): OkHttpClient =
-        builder.proxySelector(selector).proxyAuthenticator(authenticator).build().also { pools += WeakReference(it.connectionPool) }
+        builder.proxySelector(selector).proxyAuthenticator(authenticator)
+            // Mika Plus: запросы к CheapRouter уходят на самый быстрый живой узел, при сбое шлюза — на следующий
+            .apply { NodeFailover.cheapRouter.let { f -> if (interceptors().none { it === f }) addInterceptor(f) } }
+            .build().also { pools += WeakReference(it.connectionPool) }
 
     /** 设置改了:重新解析,空闲的连接全部断开,下一个请求按新的设置连(正在进行的请求照旧走完)。 */
     fun changed() {
