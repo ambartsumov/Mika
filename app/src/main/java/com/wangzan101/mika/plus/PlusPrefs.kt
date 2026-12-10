@@ -18,7 +18,13 @@ class PlusPrefs(private val prefs: SharedPreferences) {
 
     fun setWakeSensitivity(value: Float) = prefs.edit().putFloat(WAKE_SENSITIVITY, value.coerceIn(0f, 1f)).apply()
 
+    /** Персона «Джарвис» уже предлагалась (добавляем один раз, дальше — как решит человек). */
+    fun personaSeeded(): Boolean = prefs.getBoolean(PERSONA_SEEDED, false)
+
+    fun setPersonaSeeded() = prefs.edit().putBoolean(PERSONA_SEEDED, true).apply()
+
     companion object {
+        private const val PERSONA_SEEDED = "persona_seeded"
         private const val FILE = "mika_plus"
         private const val WAKE_WORD = "wake_word"
         private const val WAKE_SENSITIVITY = "wake_sensitivity"
