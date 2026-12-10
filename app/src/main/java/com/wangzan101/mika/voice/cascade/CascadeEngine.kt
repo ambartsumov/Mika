@@ -120,7 +120,8 @@ class CascadeEngine(private val context: Context, private val environment: Voice
         brain.seed(prior)
         val s = selections
         return CascadeVoiceSession(
-            brain = brain,
+            // Mika Plus: будильник, таймер, фонарик, музыка, звонок — сразу на телефоне, без модели (только разговор с владельцем)
+            brain = com.wangzan101.mika.plus.fast.FastBrain.wrap(context, use == CallUse.InApp, brain),
             listen = { feed -> environment.stt.start(context, listen, language, SttHooks(recorder = feed), listenBackups) },
             speak = { text ->
                 val response = tts.synthesize(TtsRequest(text, voice = voice, speed = speed, format = "wav"))

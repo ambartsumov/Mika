@@ -1,0 +1,178 @@
+package com.wangzan101.mika.plus.fast
+
+/**
+ * Быстрые голосовые команды, которые телефон выполняет сам, без языковой модели: ответ за доли секунды и бесплатно.
+ * [FastIntent.parse] — чистый разбор фразы (русский и английский), без Android; выполнение — в [FastCommands].
+ * Не уверен в разборе — возвращает null, и фраза идёт модели как обычно.
+ * Все шаблоны с (?U): иначе \b и \w в Java не считают кириллицу буквами.
+ */
+sealed interface FastIntent {
+    data class Alarm(val hour: Int, val minute: Int) : FastIntent
+    data class Timer(val seconds: Int) : FastIntent
+    data class Torch(val on: Boolean) : FastIntent
+    enum class VolumeStep { Up, Down, Mute, Max }
+    data class Volume(val step: VolumeStep) : FastIntent
+    enum class MediaKey { Play, Pause, Next, Previous }
+    data class Media(val key: MediaKey) : FastIntent
+    data class PlayMusic(val query: String) : FastIntent
+    data class Call(val name: String) : FastIntent
+    data object Time : FastIntent
+    data object Battery : FastIntent
+
+    companion object {
+        fun parse(raw: String): FastIntent? {
+            val t = normalize(raw)
+            if (t.isEmpty() || t.split(' ').size > 10) return null
+            return alarm(t) ?: timer(t) ?: torch(t) ?: volume(t) ?: media(t) ?: music(t) ?: call(t) ?: time(t) ?: battery(t)
+        }
+
+        internal fun normalize(raw: String): String = raw.lowercase()
+            .replace('ё', 'е')
+            .replace(Regex("""(?U)^\s*(эй[,\s]+)?(мика|mika|hey mika)[,\s!.]*"""), "")
+            .replace(Regex("""(?U)[!?.,«»"]"""), " ")
+            .replace(Regex("""(?U)\b(пожалуйста|please|быстро|быстренько|давай|можешь|мне)\b"""), " ")
+            .replace(Regex("""(?U)\s+"""), " ")
+            .trim()
+
+        // ---- будильник ----
+        private val alarmWords = Regex("""(?U)(поставь|заведи|установи|сделай|set)?\s*(an\s+)?(будильник|alarm)\b""")
+        private fun alarm(t: String): Alarm? {
+            if (!alarmWords.containsMatchIn(t) && !t.startsWith("разбуди") && !t.startsWith("wake me")) return null
+            val rest = t.replace(alarmWords, "").replace(Regex("""(?U)^(разбуди меня|разбуди|wake me up|wake me)\s*"""), "")
+                .replace(Regex("""(?U)\b(на|в|at|for)\b"""), " ").trim()
+            val (h0, m) = clock(rest) ?: return null
+            var h = h0
+            val evening = Regex("""(?U)\b(вечера|дня|pm|вечером)\b""").containsMatchIn(rest)
+            if (evening && h in 1..11) h += 12
+            if (Regex("""(?U)\b(ночи|утра|am)\b""").containsMatchIn(rest) && h == 12) h = 0
+            return if (h in 0..23 && m in 0..59) Alarm(h, m) else null
+        }
+
+        /** «7:30», «7 30», «семь тридцать», «7 утра», «половину восьмого», «без пятнадцати восемь». */
+        internal fun clock(s: String): Pair<Int, Int>? {
+            Regex("""(?U)(\d{1,2})[:.\s-](\d{2})\b""").find(s)?.let { return it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+            Regex("""(?U)половин\w*\s+(\S+)""").find(s)?.let { m -> ordinalHour(m.groupValues[1])?.let { return (it - 1).mod(24) to 30 } }
+            Regex("""(?U)без\s+(\S+(?:\s+\S+)?)\s+(\S+)$""").find(s)?.let { m ->
+                val before = m.groupValues[1].replace(Regex("""(?U)\s*минут\w*"""), "").let { genitive[it] ?: number(it) }
+                val hour = number(m.groupValues[2]) ?: ordinalHour(m.groupValues[2])
+                if (before != null && hour != null && before in 1..30) return (hour - 1).mod(24) to 60 - before
+            }
+            val words = s.split(' ').filter { it.isNotBlank() && it !in setOf("часов", "часа", "час", "минут", "минуты", "o'clock", "утра", "вечера", "дня", "ночи", "am", "pm") }
+            if (words.isEmpty()) return null
+            // ровно: «семь», «7»
+            val n = numberPrefix(words) ?: return null
+            val hour = n.first
+            val minute = numberPrefix(words.drop(n.second))?.first ?: 0
+            return hour to minute
+        }
+
+        // ---- таймер ----
+        private fun timer(t: String): Timer? {
+            if (!Regex("""(?U)\b(таймер|timer|засеки|засечь)\b""").containsMatchIn(t)) return null
+            var seconds = 0
+            var found = false
+            if (Regex("""(?U)\bполчаса\b|\bhalf an hour\b""").containsMatchIn(t)) { seconds += 1800; found = true }
+            if (Regex("""(?U)\bполтора часа\b""").containsMatchIn(t)) { seconds += 5400; found = true }
+            for ((unit, mul) in listOf("час" to 3600, "hour" to 3600, "мин" to 60, "minute" to 60, "сек" to 1, "second" to 1)) {
+                Regex("""(?U)(\S+(?:\s+\S+)?)\s+$unit\w*""").findAll(t).forEach { m ->
+                    val words = m.groupValues[1].split(' ')
+                    val n = numberSuffix(words)
+                    if (n != null) { seconds += n * mul; found = true }
+                    else if (words.last() in setOf("на", "for", "таймер", "timer")) { seconds += mul; found = true }
+                }
+            }
+            if (!found && Regex("""(?U)\b(минуту|minute)\b""").containsMatchIn(t)) { seconds = 60; found = true }
+            return if (found && seconds in 1..86_400) Timer(seconds) else null
+        }
+
+        // ---- фонарик, громкость, медиа ----
+        private fun torch(t: String): Torch? {
+            if (!Regex("""(?U)\b(фонарик|фонарь|flashlight|torch)\b""").containsMatchIn(t)) return null
+            return when {
+                Regex("""(?U)\b(выключи|выруби|убери|off|turn off)\b""").containsMatchIn(t) -> Torch(false)
+                Regex("""(?U)\b(включи|вруби|зажги|on|turn on)\b""").containsMatchIn(t) || t.split(' ').size <= 2 -> Torch(true)
+                else -> null
+            }
+        }
+
+        private fun volume(t: String): Volume? = when {
+            Regex("""(?U)\b(без звука|выключи звук|mute|тишин\w*)\b""").containsMatchIn(t) -> Volume(VolumeStep.Mute)
+            !Regex("""(?U)\b(громкость|громче|тише|звук|volume|louder|quieter)\b""").containsMatchIn(t) -> null
+            Regex("""(?U)\b(на максимум|максимум|max)\b""").containsMatchIn(t) -> Volume(VolumeStep.Max)
+            Regex("""(?U)\b(громче|прибавь|увеличь|louder|up)\b""").containsMatchIn(t) -> Volume(VolumeStep.Up)
+            Regex("""(?U)\b(тише|убавь|уменьши|quieter|down)\b""").containsMatchIn(t) -> Volume(VolumeStep.Down)
+            else -> null
+        }
+
+        private fun media(t: String): Media? = when {
+            Regex("""(?U)^(следующ\w*|дальше|next|skip|переключи)( трек| песн\w*| song| track)?$""").matches(t) -> Media(MediaKey.Next)
+            Regex("""(?U)^(предыдущ\w*|назад|previous|прошл\w*)( трек| песн\w*| song| track)?$""").matches(t) -> Media(MediaKey.Previous)
+            Regex("""(?U)^(пауза|стоп|останови( музыку)?|поставь на паузу|pause|stop( music)?)$""").matches(t) -> Media(MediaKey.Pause)
+            Regex("""(?U)^(продолжи|играй дальше|resume|play)$""").matches(t) -> Media(MediaKey.Play)
+            else -> null
+        }
+
+        private fun music(t: String): FastIntent? {
+            val m = Regex("""(?U)^(включи|вруби|поставь|сыграй|play|put on)\s+(музыку|music|песню|трек|song)?\s*(.*)$""").find(t) ?: return null
+            val what = m.groupValues[3].trim()
+            val musicWord = m.groupValues[2].isNotEmpty()
+            if (!musicWord && what.isEmpty()) return null
+            // «включи фонарик», «включи звук» и т. п. разобраны раньше; без слова «музыка» берём только явные запросы
+            if (!musicWord && Regex("""(?U)\b(свет|вайфай|wi-?fi|блютуз|bluetooth|режим|будильник|таймер)\b""").containsMatchIn(what)) return null
+            return if (what.isEmpty()) Media(MediaKey.Play) else PlayMusic(what)
+        }
+
+        private fun call(t: String): Call? {
+            val m = Regex("""(?U)^(позвони|набери|звони|call|ring)\s+(.+)$""").find(t) ?: return null
+            val name = m.groupValues[2].removePrefix("to ").trim()
+            return if (name.isNotEmpty() && name.split(' ').size <= 3) Call(name) else null
+        }
+
+        private fun time(t: String): Time? =
+            if (Regex("""(?U)^(сколько (сейчас )?времени|который час|какое время|what time is it|время)$""").matches(t)) Time else null
+
+        private fun battery(t: String): Battery? =
+            if (Regex("""(?U)^(сколько|какой)?\s*(заряд\w*)?\s*(батаре\w*|телефона|battery)?$""").matches(t) &&
+                Regex("""(?U)заряд|батаре|battery""").containsMatchIn(t)) Battery else null
+
+        // ---- числа ----
+        private val units = mapOf(
+            "ноль" to 0, "один" to 1, "одна" to 1, "одну" to 1, "два" to 2, "две" to 2, "три" to 3, "четыре" to 4, "пять" to 5,
+            "шесть" to 6, "семь" to 7, "восемь" to 8, "девять" to 9, "десять" to 10, "одиннадцать" to 11, "двенадцать" to 12,
+            "тринадцать" to 13, "четырнадцать" to 14, "пятнадцать" to 15, "шестнадцать" to 16, "семнадцать" to 17,
+            "восемнадцать" to 18, "девятнадцать" to 19,
+            "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5, "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9,
+            "ten" to 10, "eleven" to 11, "twelve" to 12, "fifteen" to 15, "twenty" to 20, "thirty" to 30, "forty" to 40, "fifty" to 50,
+        )
+        private val tens = mapOf("двадцать" to 20, "тридцать" to 30, "сорок" to 40, "пятьдесят" to 50, "шестьдесят" to 60, "девяносто" to 90, "сто" to 100)
+        private val ordinals = mapOf(
+            "первого" to 1, "второго" to 2, "третьего" to 3, "четвертого" to 4, "пятого" to 5, "шестого" to 6, "седьмого" to 7,
+            "восьмого" to 8, "девятого" to 9, "десятого" to 10, "одиннадцатого" to 11, "двенадцатого" to 12,
+        )
+
+        /** «без пяти восемь»: сколько минут до часа, в родительном падеже. */
+        private val genitive = mapOf("пяти" to 5, "десяти" to 10, "пятнадцати" to 15, "двадцати" to 20, "двадцати пяти" to 25, "одной" to 1, "двух" to 2, "трех" to 3)
+
+        private fun ordinalHour(w: String): Int? = ordinals[w] ?: w.toIntOrNull()
+
+        internal fun number(s: String): Int? = numberPrefix(s.trim().split(' '))?.takeIf { it.second == s.trim().split(' ').size }?.first
+
+        /** Число в начале списка слов: «7», «двадцать пять», «сорок»; вторым — сколько слов заняло. */
+        private fun numberPrefix(words: List<String>): Pair<Int, Int>? {
+            if (words.isEmpty()) return null
+            words[0].toIntOrNull()?.let { return it to 1 }
+            tens[words[0]]?.let { t ->
+                val u = words.getOrNull(1)?.let { units[it] }?.takeIf { it in 1..9 }
+                return if (u != null) (t + u) to 2 else t to 1
+            }
+            units[words[0]]?.let { return it to 1 }
+            return null
+        }
+
+        /** Число в конце списка слов: «на 5», «двадцать пять». */
+        private fun numberSuffix(words: List<String>): Int? {
+            if (words.size >= 2) number(words.takeLast(2).joinToString(" "))?.let { return it }
+            return number(words.last())
+        }
+    }
+}
