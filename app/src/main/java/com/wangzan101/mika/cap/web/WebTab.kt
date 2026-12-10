@@ -65,8 +65,6 @@ class WebTab(
         fun onExternalLink(tab: WebTab, link: ExternalLink) {}
         /** 页面要开新窗口;返回 true 表示已接下(把新标签的 WebView 交给 [resultMsg])。 */
         fun onCreateWindow(tab: WebTab, isUserGesture: Boolean, resultMsg: Message): Boolean = false
-        /** 弹出的新标签第一次要去别的网站:标签池关掉它。 */
-        fun onPopupRefused(tab: WebTab, url: String) {}
         /** 页面要关掉自己这个窗口(window.close())。 */
         fun onCloseWindow(tab: WebTab) {}
         /** 页面触发了下载(只保存,不打开、不安装)。 */
@@ -114,11 +112,6 @@ class WebTab(
 
     var listener: Listener? = null
 
-    /** 由页面弹出时为打开它的页面地址。弹出的标签终生只能在这个网站里导航。 */
-    var popupOpener: String? = null
-
-    // 弹出的标签已经在同站页面上开始加载过:之后再要去别的网站只拦下那次导航,不再关标签
-    private var popupCommitted = false
     /** 当前主文档的代理认证重试额度(只在主线程上动)。 */
     private val proxyAuth = WebProxyAuth()
 
@@ -201,7 +194,6 @@ class WebTab(
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
-                if (request.isForMainFrame && refusePopup(url)) return true
                 // 跳 App 的链接(intent:、自定义协议、应用商店)不跳;只有主文档的才告诉标签池(子框架里的静默拦下)
                 WebUrlPolicy.external(url)?.let { link ->
                     if (request.isForMainFrame) {
@@ -214,11 +206,6 @@ class WebTab(
             }
 
             override fun onPageStarted(v: WebView, url: String?, favicon: Bitmap?) {
-                // 弹出窗口的第一次导航不一定经过 shouldOverrideUrlLoading:这里再核对一次
-                if (url != null && refusePopup(url)) {
-                    v.stopLoading()
-                    return
-                }
                 proxyAuth.onPageStarted()
                 loading = true
                 armed = true
@@ -233,11 +220,6 @@ class WebTab(
 
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
                 listener?.onPageChanged(this@WebTab)
-            }
-
-            // 页面开始显示时再核对一次弹出窗口的网站(前两处都可能被绕过时的最后一道)
-            override fun onPageCommitVisible(v: WebView, url: String?) {
-                if (url != null && refusePopup(url)) v.stopLoading()
             }
 
             override fun onPageFinished(v: WebView, url: String?) {
@@ -404,21 +386,6 @@ class WebTab(
         listener?.onDialog(this)
         // 加载中弹框:页面停在这里了,加载等待不再等到超时
         if (pending != null) finish(true)
-        return true
-    }
-
-    /**
-     * 弹出的标签要导航到和打开它的页面不同的网站(about:blank 除外):拦下。还没在同站页面上加载过时交标签池关掉它,
-     * 之后只拦这次导航。
-     */
-    private fun refusePopup(url: String): Boolean {
-        val opener = popupOpener ?: return false
-        if (url == "about:blank" || WebUrlPolicy.sameSite(opener, url)) {
-            if (url != "about:blank") popupCommitted = true
-            return false
-        }
-        if (!popupCommitted) listener?.onPopupRefused(this, url)
-        else Log.i(TAG, "popup tab $id kept on its site, refused ${url.take(80)}")
         return true
     }
 
