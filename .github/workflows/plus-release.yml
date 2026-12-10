@@ -1,7 +1,7 @@
 name: Mika Plus Release
 
 # Форк ambartsumov/Mika: подтягивает последний релиз автора (wangzan101/Mika), вливает его в ветку plus
-# с нашими доработками, собирает и подписывает APK и публикует релиз v<версия автора>.<N>.
+# с нашими доработками, собирает и подписывает APK и публикует релиз v<версия автора>-plus.<N>.
 # Встроенный обновлятель (about/MikaLinks.kt) смотрит на релизы этого форка.
 # Конфликт при слиянии — сборка падает, ничего не публикуется, на телефоне остаётся прежняя версия.
 on:
@@ -78,11 +78,11 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"; echo "nothing new since last release"; exit 0
           fi
           n=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName' \
-                | sed -nE "s/^v${base//./\\.}\.([0-9]+)$/\1/p" | sort -n | tail -1)
+                | sed -nE "s/^v${base//./\\.}-plus\.([0-9]+)$/\1/p" | sort -n | tail -1)
           n=$(( ${n:-0} + 1 ))
           echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "build=$n" >> "$GITHUB_OUTPUT"
-          echo "version=$base.$n" >> "$GITHUB_OUTPUT"
+          echo "version=$base-plus.$n" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v6
         if: steps.plan.outputs.skip == 'false'
