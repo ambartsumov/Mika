@@ -77,10 +77,19 @@ object WakeLauncher {
         }
     }
 
+    /** Окно сейчас показано поверх блокировки нами; [seenVoicePage] — страница разговора уже открывалась. */
+    @Volatile private var overLock = false
+    @Volatile private var seenVoicePage = false
+    /** Номер запуска по «Эй, Мика»: охрана заново отсчитывает время на открытие разговора при каждом. */
+    val wakes = kotlinx.coroutines.flow.MutableStateFlow(0)
+
     /** Из onCreate/onNewIntent главного окна: запуск по «Эй, Мика» — показать поверх блокировки и включить экран. */
     fun onActivityIntent(activity: Activity, intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_WAKE, false) != true) return
         intent.removeExtra(EXTRA_WAKE)
+        overLock = true
+        seenVoicePage = false
+        wakes.value++
         activity.setShowWhenLocked(true)
         activity.setTurnScreenOn(true)
         activity.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
@@ -88,9 +97,34 @@ object WakeLauncher {
 
     /** Из onStop главного окна: ушли с экрана — больше не показываемся поверх блокировки (чаты не видны без разблокировки). */
     fun onActivityStop(activity: Activity) {
+        overLock = false
         activity.setShowWhenLocked(false)
         activity.setTurnScreenOn(false)
     }
 
     fun locked(context: Context): Boolean = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    /**
+     * Охрана экрана блокировки: пока телефон заблокирован, поверх блокировки можно только разговаривать.
+     * Ушли со страницы разговора (закончили, нажали «назад», открыли чат) — окно уходит, снова экран блокировки.
+     * Если страница разговора так и не открылась за [GRACE_MS] (например, голос не настроен) — тоже уходим.
+     */
+    fun onVoicePage(activity: Activity, showing: Boolean) {
+        if (!overLock) return
+        if (showing) { seenVoicePage = true; return }
+        if (seenVoicePage) leaveLockScreen(activity)
+    }
+
+    fun graceExpired(activity: Activity) {
+        if (overLock && !seenVoicePage) leaveLockScreen(activity)
+    }
+
+    private fun leaveLockScreen(activity: Activity) {
+        overLock = false
+        activity.setShowWhenLocked(false)
+        activity.setTurnScreenOn(false)
+        if (locked(activity)) activity.moveTaskToBack(true)
+    }
+
+    const val GRACE_MS = 6_000L
 }

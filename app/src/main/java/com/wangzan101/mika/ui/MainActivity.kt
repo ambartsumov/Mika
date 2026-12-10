@@ -555,6 +555,8 @@ private fun MikaRoot(
     var focusedCallHistoryId by remember { mutableStateOf<String?>(null) }
     val personalStart = remember { FeatureFlags.get(context).personalStart() }
     val nav = rememberNavStack(if (personalStart && requestedConversation == null) Route.Personal else Route.Chat)
+    // Mika Plus: на заблокированном телефоне поверх блокировки видна только страница голосового разговора
+    com.wangzan101.mika.plus.wake.WakeLockGuard(nav.current == Route.VoiceCall)
     var filesFromDrawer by rememberSaveable { mutableStateOf(false) }
     var filesConversation by rememberSaveable { mutableStateOf<String?>(null) }
     // 从设置页「重新配对」进来时先回到配对一步
