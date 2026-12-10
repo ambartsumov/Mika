@@ -23,6 +23,9 @@ import com.wangzan101.mika.enterForeground
 import com.wangzan101.mika.plus.PlusPrefs
 import com.wangzan101.mika.ui.MainActivity
 import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * «Эй, Мика»: микрофонный foreground-сервис, который держит маленький офлайн-распознаватель ключевой фразы.
@@ -62,6 +65,7 @@ class WakeWordService : Service() {
             return START_NOT_STICKY
         }
         running = true
+        _status.value = Status.Listening
         worker = thread(name = "mika-wake", priority = Thread.NORM_PRIORITY) { loop() }
         return START_STICKY
     }
@@ -82,10 +86,12 @@ class WakeWordService : Service() {
         engine.use {
             while (running) {
                 if (!micFree(audio)) {
+                    _status.value = Status.MicBusy
                     SystemClock.sleep(POLL_MS)
                     continue
                 }
-                val record = openMic() ?: run { SystemClock.sleep(RETRY_MS); null } ?: continue
+                val record = openMic() ?: run { _status.value = Status.MicBusy; SystemClock.sleep(RETRY_MS); null } ?: continue
+                _status.value = Status.Listening
                 try {
                     while (running) {
                         val n = record.read(chunk, 0, chunk.size)
@@ -96,6 +102,7 @@ class WakeWordService : Service() {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastHit < DEBOUNCE_MS) continue
                             lastHit = now
+                            _hits.value = _hits.value + 1
                             record.stop()
                             WakeLauncher.wake(this)
                             // отдаём микрофон разговору; вернёмся, когда он освободится
@@ -149,6 +156,7 @@ class WakeWordService : Service() {
 
     private fun stopEverything() {
         running = false
+        _status.value = Status.Off
         worker = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -156,6 +164,7 @@ class WakeWordService : Service() {
 
     override fun onDestroy() {
         running = false
+        _status.value = Status.Off
         super.onDestroy()
     }
 
@@ -188,7 +197,15 @@ class WakeWordService : Service() {
             .build()
     }
 
+    enum class Status { Off, Listening, MicBusy }
+
     companion object {
+        private val _status = MutableStateFlow(Status.Off)
+        /** Для экрана настроек: слушает ли сейчас и сколько раз сработало с запуска процесса. */
+        val status: StateFlow<Status> = _status.asStateFlow()
+        private val _hits = MutableStateFlow(0)
+        val hits: StateFlow<Int> = _hits.asStateFlow()
+
         private const val TAG = "MikaWake"
         private const val CHANNEL = "mika_plus_wake"
         private const val NOTIFICATION_ID = 90_301

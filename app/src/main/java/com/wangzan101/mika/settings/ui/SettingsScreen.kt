@@ -358,6 +358,7 @@ fun SettingsScreen(
             onOpenAutoArchive = { editingAutoArchive = true },
             onOpenMemory = onOpenMemory,
             onOpenBackup = { page = SettingsPage.Backup },
+            onOpenPlus = { page = SettingsPage.Plus },
             onOpenPause = { page = SettingsPage.Pause },
             mikaPaused = mikaPaused,
             onOpenRecommendations = { page = SettingsPage.Recommendations },
@@ -504,6 +505,7 @@ fun SettingsScreen(
         SettingsPage.Proactive -> com.wangzan101.mika.proactive.ProactiveScreen(onBack = back)
         SettingsPage.Backup -> BackupScreen(onBack = back)
         SettingsPage.Pause -> PauseScreen(onBack = back, onFix = ::fix)
+        SettingsPage.Plus -> com.wangzan101.mika.plus.ui.PlusScreen(onBack = back)
     }
     }
     }
@@ -619,6 +621,8 @@ internal fun SettingsContent(
     onOpenLanguage: () -> Unit = {},
     onOpenMemory: (() -> Unit)? = null,
     onOpenBackup: (() -> Unit)? = null,
+    /** Mika Plus: настройки форка («Эй, Мика», CheapRouter, доступы). */
+    onOpenPlus: (() -> Unit)? = null,
     /** 「暂停 Mika」页的入口;暂停着时首页这一行写「已暂停」。 */
     onOpenPause: (() -> Unit)? = null,
     mikaPaused: Boolean = false,
@@ -728,6 +732,11 @@ internal fun SettingsContent(
                     MikaSwitch(splashSkip, change, Modifier.semantics { contentDescription = label })
                 }
             }
+        }
+
+        onOpenPlus?.let {
+            GroupLabel("Mika Plus")
+            GroupCard { ListRow(MikaIcons.Spark, "«Эй, Мика», CheapRouter, доступы", first = true, onClick = it) { RowChevron() } }
         }
 
         GroupLabel(stringResource(R.string.settings_data))

@@ -161,6 +161,7 @@ internal object SettingsSearchIndex {
     val unindexedPages: Map<SettingsPage, String> = mapOf(
         SettingsPage.Home to "设置首页本身,搜索框就在这一页",
         SettingsPage.Calls to "设置首页已没有这一行,通话设置从「实时语音」进入;搜索不另开一条到不了的旧路",
+        SettingsPage.Plus to "Mika Plus (форк): одна строка на главной странице настроек, строки без перевода в ресурсах",
     )
 
     /** 在 [have] 这些能力下设置里看得到的条目。 */

@@ -35,6 +35,17 @@ class NodeFailover(
 
     fun handles(url: HttpUrl): Boolean = key(url) in keys
 
+    /** Состояние узлов для экрана настроек: хост, последнее время замера (мс, null — ещё не мерили), на штрафе ли. */
+    data class NodeState(val host: String, val latencyMs: Long?, val penalized: Boolean)
+
+    fun snapshot(): List<NodeState> {
+        val t = now()
+        return nodes.map { n ->
+            val s = stats[key(n)]
+            NodeState(n.host, s?.ewmaMs?.takeUnless(Double::isNaN)?.toLong(), (s?.penaltyUntil ?: 0) > t)
+        }
+    }
+
     /** Узлы в порядке, в котором их стоит пробовать сейчас: без штрафа по скорости, потом штрафованные. */
     fun order(): List<HttpUrl> {
         val t = now()
