@@ -46,15 +46,19 @@ jobs:
           git config user.name "mika-plus-bot"
           git config user.email "mika-plus-bot@users.noreply.github.com"
           tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          merged=false
           git remote add upstream "https://github.com/$UPSTREAM.git"
           git fetch --no-tags upstream "refs/tags/$tag:refs/tags/upstream/$tag"
           if git merge-base --is-ancestor "upstream/$tag" HEAD; then
             echo "already contains upstream $tag"
-          elif ! git merge --no-edit -m "Merge upstream $tag" "upstream/$tag"; then
+          elif git merge --no-edit -m "Merge upstream $tag" "upstream/$tag"; then
+            merged=true
+          else
             git diff --name-only --diff-filter=U | sed 's/^/::error::conflict in /'
             git merge --abort
             exit 1
           fi
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
           echo "upstream_tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -122,12 +126,17 @@ jobs:
           rm -f dist/*.idsig "$ks"
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
 
+      # только когда влили релиз автора; если ветку за это время обновили — релиз отложим до следующего запуска
       - name: Push merged branch
-        if: steps.plan.outputs.skip == 'false'
-        run: git push origin HEAD:plus
+        id: push
+        if: steps.plan.outputs.skip == 'false' && steps.sync.outputs.merged == 'true'
+        shell: bash
+        run: |
+          if git push origin HEAD:plus; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::warning::plus moved during the build; the next run will merge again"; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Publish release
-        if: steps.plan.outputs.skip == 'false'
+        if: steps.plan.outputs.skip == 'false' && (steps.sync.outputs.merged != 'true' || steps.push.outputs.ok == 'true')
         shell: bash
         env:
           VERSION: ${{ steps.plan.outputs.version }}
