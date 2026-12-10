@@ -7,11 +7,6 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeechService
 import android.speech.tts.Voice
 import android.util.Log
-import com.k2fsa.sherpa.onnx.OfflineTts
-import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
-import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -21,8 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Язык фразы: что попросил вызывающий, а если не сказал — кириллица → русский, иначе английский.
  */
 class JarvisTtsService : TextToSpeechService() {
-    private val engines = ConcurrentHashMap<String, OfflineTts>()
-    private val fx = JarvisFx()
+    private val engines = ConcurrentHashMap<String, JarvisVoice>()
     @Volatile private var lang = "ru"
     @Volatile private var stopped = false
 
@@ -69,15 +63,14 @@ class JarvisTtsService : TextToSpeechService() {
             ?: (if (text.any { it in 'а'..'я' || it in 'А'..'Я' }) "ru" else "en").takeIf { JarvisVoices.installed(this, it) }
             ?: lang.takeIf { JarvisVoices.installed(this, it) }
         if (l == null) { callback.error(TextToSpeech.ERROR_NOT_INSTALLED_YET); return }
-        val tts = runCatching { engine(l) }.getOrElse {
-            Log.e(TAG, "voice $l failed to load", it); callback.error(TextToSpeech.ERROR_SYNTHESIS); return
+        val voice = runCatching { engine(l) }.getOrNull() ?: run {
+            Log.e(TAG, "voice $l failed to load"); callback.error(TextToSpeech.ERROR_SYNTHESIS); return
         }
-        // скорость из настроек вызывающего (100 = обычная); модель говорит быстрее на столько же, на сколько fx потом растянет
+        // скорость из настроек вызывающего (100 = обычная), поверх подобранного темпа голоса
         val rate = (request.speechRate / 100f).coerceIn(0.5f, 2.5f)
-        val audio = tts.generate(text, 0, rate / fx.pitch)
+        val pcm = voice.speak(text, rate) { stopped }
         if (stopped) { callback.done(); return }
-        val pcm = fx.process(audio.samples, audio.sampleRate)
-        callback.start(audio.sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
+        callback.start(voice.sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1)
         val bytes = toPcm16(pcm)
         val max = callback.maxBufferSize
         var off = 0
@@ -89,25 +82,10 @@ class JarvisTtsService : TextToSpeechService() {
         callback.done()
     }
 
-    private fun engine(l: String): OfflineTts = engines.getOrPut(l) {
-        val dir = JarvisVoices.dir(this, l)
-        OfflineTts(
-            assetManager = null,
-            config = OfflineTtsConfig(
-                model = OfflineTtsModelConfig(
-                    vits = OfflineTtsVitsModelConfig(
-                        model = File(dir, "model.onnx").path,
-                        tokens = File(dir, "tokens.txt").path,
-                        dataDir = File(dir, "espeak-ng-data").path,
-                    ),
-                    numThreads = 2,
-                ),
-            ),
-        )
-    }
+    private fun engine(l: String): JarvisVoice? = engines[l] ?: JarvisVoice.load(this, l)?.also { engines[l] = it }
 
     override fun onDestroy() {
-        engines.values.forEach { runCatching { it.release() } }
+        engines.values.forEach { runCatching { it.close() } }
         engines.clear()
         super.onDestroy()
     }

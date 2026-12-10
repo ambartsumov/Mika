@@ -11,3 +11,18 @@ if (plusBuild != null) {
     android.defaultConfig.versionName = "${android.defaultConfig.versionName}-plus.$n"
     android.defaultConfig.versionCode = android.defaultConfig.versionCode * 1000 + n
 }
+
+// Фонемизатор espeak-ng для офлайн-голоса «Джарвис» (src/main/cpp/plus). Только arm64: голос работает там же,
+// где и офлайн-распознавание sherpa-onnx (остальные ABI из APK исключены автором).
+android {
+    ndkVersion "27.1.12297006"
+    defaultConfig {
+        externalNativeBuild { cmake { abiFilters "arm64-v8a" } }
+    }
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/plus/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+}

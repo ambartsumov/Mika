@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import com.wangzan101.mika.BuildConfig
 import com.wangzan101.mika.core.net.NodeFailover
 import com.wangzan101.mika.plus.PlusPrefs
+import com.wangzan101.mika.plus.tts.JarvisVoices
+import com.wangzan101.mika.plus.tts.VoiceDownloads
 import com.wangzan101.mika.plus.wake.WakeWordService
 import com.wangzan101.mika.settings.ProviderStore
 import com.wangzan101.mika.ui.components.FooterNote
@@ -91,6 +93,31 @@ fun PlusScreen(onBack: () -> Unit) {
             "Android показывает зелёную точку микрофона — так система сообщает, что приложение может слышать. " +
             "Выше чувствительность — слышит тише и дальше, но чаще срабатывает зря.")
 
+        GroupLabel("Голос Джарвиса")
+        GroupCard {
+            tick.let { _ -> }
+            JarvisVoices.PACKS.forEachIndexed { i, pack ->
+                val title = if (pack.lang == "ru") "Русский — Ruslan" else "English — Northern English Male"
+                val progress = VoiceDownloads.progress[pack.lang]
+                val installed = JarvisVoices.installed(context, pack.lang)
+                ListRow(if (installed) MikaIcons.Check else MikaIcons.Download, title, first = i == 0,
+                    onClick = if (installed || progress != null) null else ({ VoiceDownloads.start(context, pack.lang) })) {
+                    RowValue(when {
+                        installed -> "готов"
+                        progress != null -> "${(progress * 100).roundToInt()}%"
+                        VoiceDownloads.failed.contains(pack.lang) -> "ошибка, ещё раз"
+                        else -> "скачать ${pack.bytes / 1_000_000} МБ"
+                    })
+                }
+            }
+            ListRow(MikaIcons.Play, "Послушать", onClick = { VoiceDownloads.preview(context) }) { RowChevron() }
+            ListRow(MikaIcons.Gear, "Сделать голосом телефона", "Выбери «Джарвис (Mika Plus)» как движок синтеза", onClick = {
+                runCatching { context.startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }) { RowChevron() }
+        }
+        FooterNote("Голос работает без интернета. В Mika: Настройки → Голос → «Системный синтез речи», и она отвечает голосом " +
+            "Джарвиса. «Отправь голосовое маме, что…» — Мика озвучит текст и откроет «Поделиться».")
+
         GroupLabel("Доступы")
         GroupCard {
             tick.let { _ -> }
@@ -106,6 +133,12 @@ fun PlusScreen(onBack: () -> Unit) {
                 if (Build.VERSION.SDK_INT >= 34) runCatching {
                     context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}")))
                 }.onFailure { openAppDetails(context) }
+            }
+            AccessRow("Режим «Не беспокоить»", context.getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted) {
+                runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+            }
+            AccessRow("Менять яркость", Settings.System.canWrite(context)) {
+                runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))) }
             }
             AccessRow("Поверх других окон", Settings.canDrawOverlays(context)) {
                 runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))) }

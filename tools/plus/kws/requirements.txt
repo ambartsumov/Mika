@@ -1,0 +1,25 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+--find-links https://k2-fsa.github.io/k2/cuda.html
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+k2==1.24.4.dev20261124+cuda12.8.torch2.9.1
+lhotse<2
+sentencepiece>=0.1.96
+soundfile
+pyarrow
+numpy
+tensorboard
+kaldifst>1.7.0
+kaldialign
+kaldi-decoder
+num2words
+pypinyin==0.50.0
+typeguard
+dill
+onnx>=1.15.0
+onnxruntime==1.23.2
+onnxoptimizer
+onnxsim
+onnxconverter_common
+packaging
+urllib3

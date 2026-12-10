@@ -446,6 +446,18 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Mika Plus: офлайн-голос «Джарвис» как системный движок синтеза речи (plus/tts) -->
+        <service
+            android:name=".plus.tts.JarvisTtsService"
+            android:exported="true"
+            android:label="Джарвис (Mika Plus)"
+            android:permission="android.permission.BIND_TEXT_TO_SPEECH_SERVICE">
+            <intent-filter>
+                <action android:name="android.intent.action.TTS_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
         <!-- 用户绑定并打开微信渠道后保持长轮询；没有本地服务器，任务仍交给 TaskService。 -->
         <service
             android:name=".wechat.WechatService"

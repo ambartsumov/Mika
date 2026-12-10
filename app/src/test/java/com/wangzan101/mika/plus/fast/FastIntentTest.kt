@@ -74,8 +74,6 @@ class FastIntentTest {
     @Test fun leavesTheRestToTheModel() {
         assertNull(p("напиши Диме что я опоздаю на десять минут"))
         assertNull(p("какая погода завтра"))
-        assertNull(p("включи режим полёта"))
-        assertNull(p("включи вайфай"))
         assertNull(p("расскажи что нового в телеграме и поставь будильник если завтра пара в восемь утра"))
         assertNull(p("позвони в пиццерию рядом с домом и закажи пиццу"))
         assertNull(p(""))

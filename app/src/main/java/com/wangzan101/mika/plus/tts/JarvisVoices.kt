@@ -16,15 +16,16 @@ object JarvisVoices {
 
     private const val BASE = "https://github.com/ambartsumov/Mika/releases/download/plus-voices-v1/"
 
-    /** Заполняется при выкладке голосов (tools/plus/package_voices.sh печатает эти строки). */
+    /** Архивы релиза plus-voices-v1: ruslan (RUSLAN, CC BY-NC-SA 4.0) и northern_english_male (OpenSLR 83, CC BY-SA 4.0). */
     val PACKS = listOf(
-        Pack("ru", "jarvis-ru.zip", "", 0),
-        Pack("en", "jarvis-en.zip", "", 0),
+        Pack("ru", "jarvis-ru.zip", "852996c70538eca69c9f640a966d5aeda80e2edd8fd59224abfb700f8ac83121", 63_646_528),
+        Pack("en", "jarvis-en.zip", "847ef4dea20b69a4f3e1f0ec1ab5043cc56980781c2047404fe6a7cb5852c11c", 58_857_819),
     )
 
     fun dir(context: Context, lang: String) = File(context.filesDir, "plus/voices/$lang")
 
-    fun installed(context: Context, lang: String): Boolean = File(dir(context, lang), "model.onnx").isFile
+    fun installed(context: Context, lang: String): Boolean =
+        File(dir(context, lang), "model.onnx").isFile && File(dir(context, lang), "espeak-ng-data/phontab").isFile
 
     /** Скачать и распаковать голос; true — готов. Блокирующий, звать не с главного потока. */
     fun download(context: Context, lang: String, onProgress: (Float) -> Unit = {}): Boolean {

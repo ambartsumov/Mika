@@ -18,12 +18,21 @@ sealed interface FastIntent {
     data class Call(val name: String) : FastIntent
     data object Time : FastIntent
     data object Battery : FastIntent
+    data class OpenApp(val name: String) : FastIntent
+    /** Голосовое сообщение голосом Джарвиса; [to] — кому (для подсказки), [text] — что сказать. */
+    data class VoiceNote(val to: String?, val text: String) : FastIntent
+    enum class SettingKind { Wifi, Bluetooth, Airplane, MobileData, Location, Nfc, DoNotDisturb, Hotspot, BrightnessUp, BrightnessDown, Camera }
+    /** [on] — включить/выключить, null — просто открыть (или для яркости и камеры не важно). */
+    data class Setting(val kind: SettingKind, val on: Boolean?) : FastIntent
 
     companion object {
         fun parse(raw: String): FastIntent? {
             val t = normalize(raw)
-            if (t.isEmpty() || t.split(' ').size > 10) return null
-            return alarm(t) ?: timer(t) ?: torch(t) ?: volume(t) ?: media(t) ?: music(t) ?: call(t) ?: time(t) ?: battery(t)
+            if (t.isEmpty()) return null
+            // текст голосового бывает длинным и нужен как сказан: с регистром и знаками — по ним строится интонация
+            voiceNote(raw.replace(Regex("""(?iU)^\s*(эй[,\s]+)?(мика|mika|hey mika)[,\s!.]*"""), "").trim())?.let { return it }
+            if (t.split(' ').size > 10) return null
+            return alarm(t) ?: timer(t) ?: torch(t) ?: setting(t) ?: volume(t) ?: media(t) ?: open(t) ?: music(t) ?: call(t) ?: time(t) ?: battery(t)
         }
 
         internal fun normalize(raw: String): String = raw.lowercase()
@@ -126,6 +135,48 @@ sealed interface FastIntent {
             val m = Regex("""(?U)^(позвони|набери|звони|call|ring)\s+(.+)$""").find(t) ?: return null
             val name = m.groupValues[2].removePrefix("to ").trim()
             return if (name.isNotEmpty() && name.split(' ').size <= 3) Call(name) else null
+        }
+
+        // ---- приложения и настройки ----
+        private val settingWords = listOf(
+            SettingKind.Wifi to """ва[йи][\s-]?фа[йи]|wi-?fi|wifi|интернет по вайфаю""",
+            SettingKind.Bluetooth to """блю?туз\w*|bluetooth""",
+            SettingKind.Airplane to """(режим )?(полета|самолета)|авиарежим\w*|airplane mode""",
+            SettingKind.MobileData to """мобильн\w* (интернет|данные)|передач\w* данных|mobile data""",
+            SettingKind.Location to """геолокаци\w*|местоположени\w*|gps|джипиэс|location""",
+            SettingKind.Nfc to """nfc|энэфси""",
+            SettingKind.DoNotDisturb to """(режим )?не беспокоить|do not disturb""",
+            SettingKind.Hotspot to """точк\w* доступа|раздач\w*( интернета)?|модем|hotspot""",
+        )
+
+        private fun setting(t: String): Setting? {
+            if (Regex("""(?U)\b(сфотографируй|сделай фото|сделай снимок|камер\w*|take a photo|camera)\b""").containsMatchIn(t) &&
+                !Regex("""(?U)\b(выключи|закрой)\b""").containsMatchIn(t)) return Setting(SettingKind.Camera, null)
+            if (Regex("""(?U)\b(ярче|яркость (выше|больше|на максимум|прибавь)|прибавь яркость|brighter)\b""").containsMatchIn(t)) return Setting(SettingKind.BrightnessUp, null)
+            if (Regex("""(?U)\b(темнее|яркость (ниже|меньше|убавь)|убавь яркость|dimmer)\b""").containsMatchIn(t)) return Setting(SettingKind.BrightnessDown, null)
+            val kind = settingWords.firstOrNull { (_, p) -> Regex("""(?U)\b($p)\b""").containsMatchIn(t) }?.first ?: return null
+            val on = when {
+                Regex("""(?U)\b(выключи|выруби|отключи|убери|off|turn off|disable)\b""").containsMatchIn(t) -> false
+                Regex("""(?U)\b(включи|вруби|подключи|on|turn on|enable|поставь)\b""").containsMatchIn(t) -> true
+                Regex("""(?U)\b(открой|настрой|покажи|open)\b""").containsMatchIn(t) -> null
+                else -> return null
+            }
+            return Setting(kind, on)
+        }
+
+        private fun voiceNote(t: String): VoiceNote? {
+            val m = Regex("""(?iU)^(запиши|отправь|скинь|сделай|пошли)\s+(голосовое|голосовуху|голосовушку|аудио|войс)(\s+сообщение)?[,:]?\s+(.+)$""").find(t) ?: return null
+            val rest = m.groupValues[4].trim()
+            val split = Regex("""(?iU)^(.*?)[,:]?\s*\b(что|скажи|со словами|с текстом)\b[,:]?\s+(.+)$""").find(rest)
+            val to = split?.groupValues?.get(1)?.removePrefix("для ")?.trim(' ', ',', ':')?.takeIf { it.isNotEmpty() && it.split(' ').size <= 3 }
+            val text = (split?.groupValues?.get(3) ?: rest).trim().replaceFirstChar { it.uppercase() }
+            return if (text.isNotEmpty()) VoiceNote(to, text) else null
+        }
+
+        private fun open(t: String): OpenApp? {
+            val m = Regex("""(?U)^(открой|запусти|зайди в|перейди в|open|launch|start)\s+(приложение\s+|app\s+)?(.+)$""").find(t) ?: return null
+            val name = m.groupValues[3].trim()
+            return if (name.isNotEmpty() && name.split(' ').size <= 4) OpenApp(name) else null
         }
 
         private fun time(t: String): Time? =

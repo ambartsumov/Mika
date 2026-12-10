@@ -35,6 +35,8 @@ object Plus {
                 WakeWordService.start(activity)
                 // соединения к CheapRouter открываем заранее: первый запрос не ждёт TLS-рукопожатия
                 NodeFailover.cheapRouter.prewarm(ProviderStore.modelHttp)
+                // голоса Джарвиса докачиваются сами по Wi-Fi, если их ещё нет
+                com.wangzan101.mika.plus.tts.VoiceDownloads.autoFetch(activity)
             }
 
             override fun onActivityStopped(activity: Activity) {
