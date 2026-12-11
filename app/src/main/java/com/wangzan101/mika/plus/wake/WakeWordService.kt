@@ -219,6 +219,9 @@ class WakeWordService : Service() {
         /** Поднять сервис, если «Эй, Мика» включена. Звать, пока Mika на экране (ограничение Android 14+). */
         fun start(context: Context) {
             if (!PlusPrefs.get(context).wakeWord()) return
+            // без микрофона сервис не смог бы стать foreground, а остановка foreground-сервиса до startForeground
+            // роняет весь процесс (ForegroundServiceDidNotStartInTimeException) — поэтому не поднимаем его вовсе
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
             runCatching { context.startForegroundService(Intent(context, WakeWordService::class.java)) }
                 .onFailure { Log.w(TAG, "start refused", it) }
         }
