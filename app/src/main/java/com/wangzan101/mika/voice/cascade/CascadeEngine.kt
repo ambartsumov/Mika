@@ -60,7 +60,8 @@ class CascadeEngine(private val context: Context, private val environment: Voice
     }
 
     fun speakRef(use: CallUse): VoiceModelRef? = when (use) {
-        CallUse.InApp -> selections.tts
+        // Mika Plus: голос не выбран — системный синтез телефона (там стоит «Джарвис»)
+        CallUse.InApp -> selections.tts ?: com.wangzan101.mika.voice.model.TtsSelectionController.SYSTEM_TTS_REF
         CallUse.Phone -> selections.callTts ?: selections.tts
     }
 
@@ -74,13 +75,18 @@ class CascadeEngine(private val context: Context, private val environment: Voice
 
     /** The first thing missing, or null when a standard call can start. Reads no secrets. */
     fun blocker(use: CallUse): StandardBlocker? {
-        val listen = listenRef(use) ?: return StandardBlocker.NoListenModel
-        if (!configured(listen)) return StandardBlocker.ListenNotConfigured
+        val listen = listenRef(use)
+        // Mika Plus: в разговоре внутри Mika без онлайн-модели слушает встроенная офлайн-модель
+        if (listen == null && !localListen(use)) return StandardBlocker.NoListenModel
+        if (listen != null && !configured(listen)) return StandardBlocker.ListenNotConfigured
         val speak = speakRef(use) ?: return StandardBlocker.NoSpeakModel
         if (!configured(speak)) return StandardBlocker.SpeakNotConfigured
         if (thinkModel() == null) return StandardBlocker.NoThinkModel
         return null
     }
+
+    private fun localListen(use: CallUse): Boolean =
+        use == CallUse.InApp && com.wangzan101.mika.plus.voice.LocalCallStt.available(context)
 
     private fun configured(ref: VoiceModelRef): Boolean = runCatching {
         val snapshot = environment.catalog.state.value
@@ -105,13 +111,13 @@ class CascadeEngine(private val context: Context, private val environment: Voice
         meter: ConversationMeter? = null,
     ): CascadeVoiceSession {
         blocker(use)?.let { throw VoiceModelError.IncompleteConfig("Standard call is not ready: $it") }
-        val listen = listenRef(use)!!
+        val listen = listenRef(use)
         val speakRef = speakRef(use)!!
         val think = thinkModel() ?: throw VoiceModelError.IncompleteConfig("No chat model")
         // 选的就是朗读/语音输入那一个时带上它的备援链(见 backupsFor),AI 电话自己另选的不带
         val tts = environment.tts.createSpeaker(context, speakRef, TtsCapabilities())
         // 备援链里的本机语音包通话也不用
-        val listenBackups = environment.stt.backupsFor(listen).filterNot(OnDeviceCatalog::isOnDevice)
+        val listenBackups = listen?.let { environment.stt.backupsFor(it).filterNot(OnDeviceCatalog::isOnDevice) }.orEmpty()
         val voice = voice(use)
         val speed = VoiceSettings.get(context).state.value.speed.takeIf { it > 0f && it != 1f }
         // 口语说明只放一次:前台的口语提示词自己已经带着。
@@ -122,7 +128,10 @@ class CascadeEngine(private val context: Context, private val environment: Voice
         return CascadeVoiceSession(
             // Mika Plus: будильник, таймер, фонарик, музыка, звонок — сразу на телефоне, без модели (только разговор с владельцем)
             brain = com.wangzan101.mika.plus.fast.FastBrain.wrap(context, use == CallUse.InApp, brain),
-            listen = { feed -> environment.stt.start(context, listen, language, SttHooks(recorder = feed), listenBackups) },
+            listen = { feed ->
+                if (listen == null) com.wangzan101.mika.plus.voice.LocalCallStt.start(context, feed)
+                else environment.stt.start(context, listen, language, SttHooks(recorder = feed), listenBackups)
+            },
             speak = { text ->
                 val response = tts.synthesize(TtsRequest(text, voice = voice, speed = speed, format = "wav"))
                 val wav = Pcm16.parseWav(response.bytes)
