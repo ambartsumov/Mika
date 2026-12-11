@@ -15,8 +15,8 @@ import android.util.Log
 import com.wangzan101.mika.ui.MainActivity
 
 /**
- * Что делать, когда прозвучало «Эй, Мика»: короткий сигнал «слушаю», включить экран и открыть голосовой разговор
- * Mika поверх экрана блокировки.
+ * Что делать, когда прозвучало «Эй, Мика»: короткий сигнал «слушаю» и разговор в фоне с маленьким кружком у края
+ * ([WakeCall]). Только если голосовой разговор не настроен — включить экран и открыть окно Mika поверх блокировки.
  *
  * Открыть окно из фона Android разрешает не всем: сначала пробуем прямо (работает, когда Mika — ассистент по
  * умолчанию или включена её служба специальных возможностей), и всегда дублируем полноэкранным уведомлением
@@ -36,6 +36,16 @@ object WakeLauncher {
         earcon()
         // пока человек договаривает фразу, открываем соединения к CheapRouter
         com.wangzan101.mika.core.net.NodeFailover.cheapRouter.prewarm(com.wangzan101.mika.settings.ProviderStore.modelHttp, minGapMs = 0)
+        // сначала — разговор в фоне с кружком у края; окно Mika только если голосовой звонок не настроен
+        val background = java.util.concurrent.CompletableFuture<Boolean>()
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            background.complete(runCatching { WakeCall.start(context) }.onFailure { Log.w(TAG, "background call failed", it) }.getOrDefault(false))
+        }
+        if (runCatching { background.get(3, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)) return
+        openWindow(context)
+    }
+
+    private fun openWindow(context: Context) {
         val power = context.getSystemService(PowerManager::class.java)
         @Suppress("DEPRECATION") // ACQUIRE_CAUSES_WAKEUP: единственный способ включить экран из сервиса
         power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "mika:wake")

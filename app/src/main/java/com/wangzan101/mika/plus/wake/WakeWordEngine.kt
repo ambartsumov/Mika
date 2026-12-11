@@ -5,6 +5,8 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
@@ -16,6 +18,11 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
  * assets/plus/kws) в режиме keyword spotting, перед ней — Silero VAD. Пока вокруг тишина или шум без речи,
  * работает только крошечный VAD; модель включается, когда слышна речь, и получает ещё ~0.6 с звука до неё,
  * чтобы не потерять начало «Эй». Так батарея почти не тратится, а фраза не обрезается.
+ *
+ * Дообученная модель уверенно «слышит» фразу и в шорохе телефона в руке, и пороги этого не меняют. Поэтому каждое
+ * срабатывание перепроверяется исходной (не дообученной) моделью как обычным распознавателем на последних
+ * [CHECK_SAMPLES]: если в звуке нет ни одного слова — это не речь, срабатывание отбрасывается. На записях владельца
+ * отсекло 2 из 2 шорохов, сохранив 20/21 фраз вблизи, 16/17 из кармана, 16/21 при включённом ТВ.
  * Не потокобезопасен: [accept] зовётся из одного потока чтения микрофона.
  */
 class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
@@ -53,7 +60,31 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
             numThreads = 1,
         ),
     )
+    /** Загружается при первом срабатывании (~28 МБ): пока фраза не звучала, память не занимает. */
+    private val checkerLazy = lazy {
+    OnlineRecognizer(
+        assetManager = assets,
+        config = OnlineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+            modelConfig = OnlineModelConfig(
+                transducer = OnlineTransducerModelConfig(
+                    encoder = "$DIR/check/encoder.int8.onnx",
+                    decoder = "$DIR/check/decoder.int8.onnx",
+                    joiner = "$DIR/check/joiner.int8.onnx",
+                ),
+                tokens = "$DIR/tokens.txt",
+                numThreads = 1,
+                provider = "cpu",
+            ),
+        ),
+    )
+    }
+    private val checker by checkerLazy
     private val keywords = WakeKeywords.spec(sensitivity)
+
+    /** Последние [CHECK_SAMPLES] звука (уже после АРУ) — для перепроверки срабатывания. */
+    private val recent = FloatArray(CHECK_SAMPLES)
+    private var recentPos = 0
     private var stream: OnlineStream = spotter.createStream(keywords)
 
     /** Последние [PRE_ROLL] отсчётов до начала речи — отдаём модели, когда VAD её заметил. */
@@ -65,6 +96,10 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
 
     /** Сколько ещё отсчётов кормить модель после конца речи (хвост фразы). */
     private var hangover = 0
+
+    /** Сколько срабатываний перепроверка отбросила (шорох, стук) — сервис сохраняет их звук для дообучения. */
+    var rejected = 0
+        private set
     private var active = false
 
     /** Скормить кусок 16 кГц PCM16; true — фраза только что прозвучала (поток уже сброшен для следующей). */
@@ -81,6 +116,10 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
     }
 
     private fun step(chunk: FloatArray): Boolean {
+        for (v in chunk) {
+            recent[recentPos] = v
+            recentPos = (recentPos + 1) % CHECK_SAMPLES
+        }
         vad.acceptWaveform(chunk)
         while (!vad.empty()) vad.pop() // сегменты не нужны, только флаг «идёт речь»
         val speech = vad.isSpeechDetected()
@@ -99,7 +138,7 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
             spotter.decode(stream)
             if (spotter.getResult(stream).keyword.isNotEmpty()) {
                 spotter.reset(stream)
-                heard = true
+                if (spoken()) heard = true else rejected++
             }
         }
         if (!speech && --hangover <= 0) {
@@ -112,6 +151,25 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
         }
         remember(chunk)
         return heard
+    }
+
+    /** Есть ли в последних секундах хоть одно слово по мнению исходной модели (шорох и стук дают пустой текст). */
+    private fun spoken(): Boolean {
+        val audio = FloatArray(CHECK_SAMPLES) { recent[(recentPos + it) % CHECK_SAMPLES] }
+        var peak = 1e-4f
+        for (v in audio) peak = maxOf(peak, kotlin.math.abs(v))
+        val k = 0.5f / peak // тихая далёкая фраза и громкая ближняя — одинаково
+        for (i in audio.indices) audio[i] *= k
+        val s = checker.createStream()
+        return try {
+            s.acceptWaveform(audio, SAMPLE_RATE)
+            s.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
+            s.inputFinished()
+            while (checker.isReady(s)) checker.decode(s)
+            checker.getResult(s).text.isNotBlank()
+        } finally {
+            s.release()
+        }
     }
 
     private fun remember(chunk: FloatArray) {
@@ -128,6 +186,7 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
     override fun close() {
         stream.release()
         spotter.release()
+        if (checkerLazy.isInitialized()) checker.release()
         vad.release()
     }
 
@@ -137,5 +196,6 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
         private const val VAD_WINDOW = 512 // 32 мс — окно Silero VAD
         private const val PRE_ROLL = SAMPLE_RATE * 6 / 10
         private const val HANGOVER = SAMPLE_RATE / VAD_WINDOW // ~1 с после конца речи
+        private const val CHECK_SAMPLES = SAMPLE_RATE * 5 / 2 // 2.5 с — фраза целиком
     }
 }

@@ -100,12 +100,15 @@ class WakeWordService : Service() {
                         if (silenced(record) || audio.mode != AudioManager.MODE_NORMAL) break
                         tape.add(chunk, n)
                         gain.apply(chunk, n)
-                        if (engine.accept(chunk, n)) {
+                        val before = engine.rejected
+                        val hit = engine.accept(chunk, n)
+                        if (engine.rejected != before) tape.save(gain.gain, "rejected")
+                        if (hit) {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastHit < DEBOUNCE_MS) continue
                             lastHit = now
                             _hits.value = _hits.value + 1
-                            tape.save(gain.gain)
+                            tape.save(gain.gain, "hit")
                             record.stop()
                             WakeLauncher.wake(this)
                             // отдаём микрофон разговору; вернёмся, когда он освободится
@@ -149,11 +152,11 @@ class WakeWordService : Service() {
     private fun silenced(record: AudioRecord): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && record.activeRecordingConfiguration?.isClientSilenced == true
 
-    /** Микрофон свободен: нет звонка и никто (в том числе наш голосовой разговор) не пишет [FREE_FOR_MS] подряд. */
+    /** Микрофон свободен: нет разговора по «Эй, Мика», нет звонка и никто (в том числе наш голосовой разговор) не пишет [FREE_FOR_MS] подряд. */
     private var busySince = 0L
     private fun micFree(audio: AudioManager): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (audio.mode != AudioManager.MODE_NORMAL || audio.activeRecordingConfigurations.isNotEmpty()) busySince = now
+        if (WakeCall.live || audio.mode != AudioManager.MODE_NORMAL || audio.activeRecordingConfigurations.isNotEmpty()) busySince = now
         return now - busySince >= FREE_FOR_MS
     }
 

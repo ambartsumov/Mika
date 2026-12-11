@@ -6,7 +6,8 @@ import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * Последние [SECONDS] с микрофона (до усиления) — при срабатывании сохраняются WAV-файлом в
+ * Последние [SECONDS] с микрофона (до усиления) — при срабатывании ([kind] hit) и при отброшенном перепроверкой
+ * (rejected) сохраняются WAV-файлом в
  * Android/data/<пакет>/files/wake-hits/, чтобы разобрать ложные срабатывания. Хранятся последние [KEEP] файлов,
  * из телефона никуда не уходят.
  */
@@ -24,12 +25,12 @@ internal class HitTape(context: Context) {
         }
     }
 
-    fun save(gain: Float) {
+    fun save(gain: Float, kind: String) {
         val d = dir ?: return
         runCatching {
             d.mkdirs()
             val samples = if (full) ShortArray(ring.size) { ring[(pos + it) % ring.size] } else ring.copyOf(pos)
-            val f = File(d, "hit-${System.currentTimeMillis()}-g${"%.1f".format(java.util.Locale.ROOT, gain)}.wav")
+            val f = File(d, "$kind-${System.currentTimeMillis()}-g${"%.1f".format(java.util.Locale.ROOT, gain)}.wav")
             RandomAccessFile(f, "rw").use { out ->
                 out.setLength(0)
                 val bytes = samples.size * 2
