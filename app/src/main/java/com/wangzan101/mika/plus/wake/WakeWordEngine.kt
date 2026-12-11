@@ -21,8 +21,9 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
  *
  * Дообученная модель уверенно «слышит» фразу и в шорохе телефона в руке, и пороги этого не меняют. Поэтому каждое
  * срабатывание перепроверяется исходной (не дообученной) моделью как обычным распознавателем на последних
- * [CHECK_SAMPLES]: если в звуке нет ни одного слова — это не речь, срабатывание отбрасывается. На записях владельца
- * отсекло 2 из 2 шорохов, сохранив 20/21 фраз вблизи, 16/17 из кармана, 16/21 при включённом ТВ.
+ * [CHECK_SAMPLES]: засчитывается, только если в тексте есть имя ([NAME]: «мика», «эмика», «эй мика», «мига», «ника»).
+ * На записях с телефона владельца отсекло 20 из 20 ложных (шорохи, тапы, чужая речь), из настоящих фраз осталось
+ * вблизи 20/24, из кармана 19/24, со стола 18/27, при ТВ 11/19; издалека почти нет — нужны новые записи и дообучение.
  * Не потокобезопасен: [accept] зовётся из одного потока чтения микрофона.
  */
 class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
@@ -153,7 +154,10 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
         return heard
     }
 
-    /** Есть ли в последних секундах хоть одно слово по мнению исходной модели (шорох и стук дают пустой текст). */
+    /**
+     * Прозвучало ли в последних секундах само имя по мнению исходной модели. Шорох и стук дают пустой текст,
+     * чужая речь (ТВ, видео, разговор в комнате) — слова без имени; и то и другое отбрасывается.
+     */
     private fun spoken(): Boolean {
         val audio = FloatArray(CHECK_SAMPLES) { recent[(recentPos + it) % CHECK_SAMPLES] }
         var peak = 1e-4f
@@ -166,7 +170,7 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
             s.acceptWaveform(FloatArray(SAMPLE_RATE / 2), SAMPLE_RATE)
             s.inputFinished()
             while (checker.isReady(s)) checker.decode(s)
-            checker.getResult(s).text.isNotBlank()
+            NAME.containsMatchIn(checker.getResult(s).text.lowercase().replace('ё', 'е'))
         } finally {
             s.release()
         }
@@ -197,5 +201,7 @@ class WakeWordEngine(assets: AssetManager, sensitivity: Float) : AutoCloseable {
         private const val PRE_ROLL = SAMPLE_RATE * 6 / 10
         private const val HANGOVER = SAMPLE_RATE / VAD_WINDOW // ~1 с после конца речи
         private const val CHECK_SAMPLES = SAMPLE_RATE * 5 / 2 // 2.5 с — фраза целиком
+        /** Имя отдельным словом, с «эй/э/и/ай/хей» впереди или слитно; «никому», «микро» не подходят. */
+        internal val NAME = Regex("""(^|\s)(эй|э|и|ай|хей)?\s?ми[кг]а(\s|$)|(^|\s)ника(\s|$)""")
     }
 }
