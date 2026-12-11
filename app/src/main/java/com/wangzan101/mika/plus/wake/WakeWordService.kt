@@ -82,6 +82,7 @@ class WakeWordService : Service() {
         val audio = getSystemService(AudioManager::class.java)
         val chunk = ShortArray(WakeWordEngine.SAMPLE_RATE / 10)
         val gain = WakeGain()
+        val tape = HitTape(this)
         var lastHit = 0L
         engine.use {
             while (running) {
@@ -97,12 +98,14 @@ class WakeWordService : Service() {
                         val n = record.read(chunk, 0, chunk.size)
                         if (n <= 0) break
                         if (silenced(record) || audio.mode != AudioManager.MODE_NORMAL) break
+                        tape.add(chunk, n)
                         gain.apply(chunk, n)
                         if (engine.accept(chunk, n)) {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastHit < DEBOUNCE_MS) continue
                             lastHit = now
                             _hits.value = _hits.value + 1
+                            tape.save(gain.gain)
                             record.stop()
                             WakeLauncher.wake(this)
                             // отдаём микрофон разговору; вернёмся, когда он освободится

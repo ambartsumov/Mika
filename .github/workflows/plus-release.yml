@@ -100,7 +100,7 @@ jobs:
 
       - name: Unit tests and release build
         if: steps.plan.outputs.skip == 'false'
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease -PplusBuild=${{ steps.plan.outputs.build }} --stacktrace
+        run: ./gradlew "-Dorg.gradle.jvmargs=-Xmx7g -Dfile.encoding=UTF-8" :app:testDebugUnitTest :app:assembleRelease -PplusBuild=${{ steps.plan.outputs.build }} --stacktrace
 
       - name: Sign APKs
         if: steps.plan.outputs.skip == 'false'
