@@ -70,7 +70,7 @@ object NameMatch {
     internal fun words(s: String): List<String> = norm(s).split(' ').filter { it.isNotBlank() }
 
     internal fun norm(s: String): String = s.lowercase().replace('ё', 'е')
-        .replace(Regex("""(?U)[^\w\s]"""), " ").replace(Regex("""(?U)\s+"""), " ").trim()
+        .replace(uRegex("""[^\w\s]"""), " ").replace(uRegex("""\s+"""), " ").trim()
 
     private val lat = mapOf(
         'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y",
@@ -117,10 +117,10 @@ object NameMatch {
     /** Ответ на «кому именно?»: «первому», «второй», «3», «Петрову», «никому». null — ответ не про выбор. */
     fun choose(reply: String, labels: List<String>): Int? {
         val t = norm(reply)
-        if (Regex("""(?U)\b(отмена|отмени|никому|никакой|не надо|cancel|stop|не звони)\b""").containsMatchIn(t)) return CANCEL
+        if (uRegex("""\b(отмена|отмени|никому|никакой|не надо|cancel|stop|не звони)\b""").containsMatchIn(t)) return CANCEL
         val ordinals = listOf("перв|first|один|1", "втор|second|два|2", "трет|third|три|3", "четв|fourth|четыре|4")
         ordinals.forEachIndexed { i, p ->
-            if (i < labels.size && Regex("""(?U)^(\S+\s+)?($p)\w*(\s+\S+)?$""").matches(t)) return i
+            if (i < labels.size && uRegex("""^(\S+\s+)?($p)\w*(\s+\S+)?$""").matches(t)) return i
         }
         // хватает одного слова, которое отличает вариант: «Сидорову», «Петрову звони»
         val q = words(t).flatMap(::forms)

@@ -265,14 +265,16 @@ class FastBrain(private val inner: DeskBrain, private val commands: FastCommands
     override suspend fun reply(userText: String, ctx: ReplyContext) {
         pending?.takeIf { System.currentTimeMillis() - pendingAt < PENDING_MS }?.let { ask ->
             pending = null
-            when (val k = NameMatch.choose(userText, ask.options)) {
+            // сбой разбора не должен ронять разговор: фраза тогда просто идёт модели
+            when (val k = runCatching { NameMatch.choose(userText, ask.options) }.getOrNull()) {
                 NameMatch.CANCEL -> return say(userText, "Хорошо, отменил.", ctx)
                 null -> Unit // ответ не про выбор — обычная фраза
                 else -> return say(userText, ask.act(k) ?: "Не получилось.", ctx)
             }
         }
         pending = null
-        val intent = FastIntent.parse(userText)
+        val intent = runCatching { FastIntent.parse(userText) }
+            .onFailure { Log.w("MikaFast", "fast intent parse failed", it) }.getOrNull()
         when (val out = intent?.let(commands::run)) {
             null -> inner.reply(userText, ctx)
             is FastCommands.Outcome.Done -> say(userText, out.say, ctx)
