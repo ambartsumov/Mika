@@ -1,0 +1,5 @@
+mcp>=1.20,<2
+uvicorn>=0.30
+pillow>=10
+evdev>=1.7; sys_platform == "linux"
+pyobjc-framework-Quartz>=10; sys_platform == "darwin"
