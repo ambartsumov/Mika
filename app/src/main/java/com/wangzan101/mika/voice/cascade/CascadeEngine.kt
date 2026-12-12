@@ -47,10 +47,11 @@ class CascadeEngine(private val context: Context, private val environment: Voice
      * 比如 Whisper 5 秒语音要 4 秒左右),只有它们时得到 [StandardBlocker.NoListenModel]。
      */
     fun listenRef(use: CallUse): VoiceModelRef? {
-        val shared = (selections.stt as? SttSelection.Model)?.ref
-            ?.takeIf { it != SttSelectionController.SYSTEM_STT_REF && !OnDeviceCatalog.isOnDevice(it) }
+        val chosen = (selections.stt as? SttSelection.Model)?.ref?.takeIf { it != SttSelectionController.SYSTEM_STT_REF }
+        val shared = chosen?.takeIf { !OnDeviceCatalog.isOnDevice(it) }
         return when (use) {
-            CallUse.InApp -> shared
+            // Mika Plus: в разговоре с Mika можно и голосовой пакет на телефоне (Whisper) — владелец выбрал его сам
+            CallUse.InApp -> chosen
             CallUse.Phone -> when (val own = selections.callStt) {
                 null -> shared
                 // AI 电话自己选的是语音包:照实说没有可用的,不悄悄改用语音输入那一个
@@ -117,7 +118,7 @@ class CascadeEngine(private val context: Context, private val environment: Voice
         // 选的就是朗读/语音输入那一个时带上它的备援链(见 backupsFor),AI 电话自己另选的不带
         val tts = environment.tts.createSpeaker(context, speakRef, TtsCapabilities())
         // 备援链里的本机语音包通话也不用
-        val listenBackups = listen?.let { environment.stt.backupsFor(it).filterNot(OnDeviceCatalog::isOnDevice) }.orEmpty()
+        val listenBackups = listen?.let { ref -> environment.stt.backupsFor(ref).filterNot { use == CallUse.Phone && OnDeviceCatalog.isOnDevice(it) } }.orEmpty()
         val voice = voice(use)
         val speed = VoiceSettings.get(context).state.value.speed.takeIf { it > 0f && it != 1f }
         // 口语说明只放一次:前台的口语提示词自己已经带着。

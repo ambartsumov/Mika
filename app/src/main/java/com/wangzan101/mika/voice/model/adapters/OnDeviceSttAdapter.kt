@@ -1,11 +1,9 @@
 package com.wangzan101.mika.voice.model.adapters
 
 import android.content.Context
-import com.wangzan101.mika.voice.FailedSession
 import com.wangzan101.mika.voice.PcmRecorder
 import com.wangzan101.mika.voice.ProviderSpeech
 import com.wangzan101.mika.voice.SpeechEngineSpec
-import com.wangzan101.mika.voice.SpeechFailure
 import com.wangzan101.mika.voice.SpeechSession
 import com.wangzan101.mika.voice.Wav
 import com.wangzan101.mika.voice.model.ResolvedVoiceModel
@@ -55,12 +53,11 @@ class OnDeviceSttAdapter(
 
     override fun start(context: Context, model: ResolvedVoiceModel, language: String?, hooks: SttHooks): SpeechSession {
         spec(model)
-        // 通话的声音从外面送进来;第一版通话不用本机语音包(出字太慢)
-        if (hooks.recorder != null) return FailedSession(SpeechFailure.Unavailable(SpeechEngineSpec.Why.OnDeviceUnsupported))
+        // Mika Plus: разговор с Mika тоже слушаетголосовой пакет (Whisper): звук разговора приходит через hooks.recorder
         prewarm(model)
         val transcribe = utterance(context, model, languageTag(context, language))
         // 转写的上限由 utterance 自己按录音长短算,不套整段上传那 30 秒(到点会被当成「连不上」)
-        return categorizedSession { ProviderSpeech(PcmRecorder(), transcribe, timeoutMs = Long.MAX_VALUE) }
+        return categorizedSession { ProviderSpeech(hooks.recorder ?: PcmRecorder(), transcribe, timeoutMs = Long.MAX_VALUE) }
     }
 
     /** 按下说话时就在后台开始加载模型,和录音同时进行;出错留到转写时再报。 */

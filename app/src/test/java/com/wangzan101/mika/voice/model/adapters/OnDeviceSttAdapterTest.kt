@@ -194,7 +194,7 @@ class OnDeviceSttAdapterTest {
         assertTrue(currentTime - start >= loadMs)
     }
 
-    @Test fun externalRecorderRefused() = runBlocking {
+    @Test fun externalRecorderAccepted() = runBlocking {
         val entry = testPackEntry()
         installTestPack(root, entry)
         val adapter = testOnDeviceAdapter(root, FakeOnDeviceBackend(), entry)
@@ -209,10 +209,9 @@ class OnDeviceSttAdapterTest {
 
         val session = adapter.start(context, model, "zh-CN", SttHooks(recorder = feed))
 
-        assertEquals(
-            SpeechEvent.Failed(SpeechFailure.Unavailable(SpeechEngineSpec.Why.OnDeviceUnsupported)),
-            session.events.first(),
-        )
+        // Mika Plus: звук разговора с Mika слушает пакет на телефоне — сессия живая, а не отказ
+        assertEquals(SpeechEvent.Level(0f), session.events.first())
+        session.cancel()
     }
 
     @Test fun unsupportedAbiThrowsUnsupported() {

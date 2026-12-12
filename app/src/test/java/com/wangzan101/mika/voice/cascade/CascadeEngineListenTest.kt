@@ -12,7 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CascadeEngineListenTest {
-    @Test fun callsNeverListenWithOnDevice() {
+    @Test fun onlyMikaCallsListenWithOnDevice() {
         val catalog = VoiceCatalogStore(MemoryVoiceCatalogBackend(), migrated = true)
         catalog.installVoicePack(testPackEntry("sense"))
         val pack = OnDeviceCatalog.ref("sense")
@@ -20,10 +20,9 @@ class CascadeEngineListenTest {
         catalog.setPhoneVoice(engine = null, stt = pack, tts = null, ttsVoice = "")
         val engine = CascadeEngine(ContextWrapper(null), voiceTestEnvironment(catalog))
 
-        // 第一版通话不用本机语音包(延迟太高),和只用手机自带识别一样得到「没有听写模型」
-        assertNull(engine.listenRef(CallUse.InApp))
+        // Mika Plus: разговор с Mika слушает выбранным пакетом (Whisper); настоящие звонки — по-прежнему нет
+        assertEquals(pack, engine.listenRef(CallUse.InApp))
         assertNull(engine.listenRef(CallUse.Phone))
-        assertEquals(StandardBlocker.NoListenModel, engine.blocker(CallUse.InApp))
         assertEquals(StandardBlocker.NoListenModel, engine.blocker(CallUse.Phone))
     }
 }
