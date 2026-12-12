@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Mika Plus: кружок «слушаю» поверх экрана, когда зовут «Эй, Мика» -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 收短信登录用 RECEIVE_SMS;手机数据能力(phonedata)读写短信、通话记录、联系人等,权限由内置助手(shell)授,
          授不上时这些工具如实报缺权限,原来经界面的做法照样能用。 -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
