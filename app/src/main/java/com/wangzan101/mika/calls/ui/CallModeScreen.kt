@@ -72,6 +72,10 @@ internal fun VoiceSelections.listenUnusableForCalls(): Boolean = when (val s = s
     else -> true
 }
 
+/** Mika Plus: в разговоре с Mika без облачной модели слушает встроенная офлайн-модель — это не ошибка. */
+internal fun VoiceSelections.listenMissingForMikaCall(context: android.content.Context): Boolean =
+    listenUnusableForCalls() && !com.wangzan101.mika.plus.voice.LocalCallStt.available(context)
+
 /** A listen model a call can use: not the phone's own recognition and not an offline voice pack. */
 internal fun VoiceModelRef.usableForCalls(): Boolean = this != SttSelectionController.SYSTEM_STT_REF && !OnDeviceCatalog.isOnDevice(this)
 
@@ -175,12 +179,14 @@ fun CallModeScreen(
             )
         }
         if (engine == CallEngine.Standard) {
-            val listenBad = s.listenUnusableForCalls()
+            val listenBad = s.listenMissingForMikaCall(context)
+            val localListen = s.listenUnusableForCalls() && !listenBad
             GroupLabel(stringResource(R.string.call_mode_steps))
             GroupCard {
                 ListRow(
                     MikaIcons.Mic, stringResource(R.string.call_mode_listen),
-                    (s.stt as? SttSelection.Model)?.let { snapshot.nameOf(it.ref) } ?: stringResource(R.string.voice_source_device),
+                    if (localListen) "Встроенная офлайн-модель Mika · бесплатно"
+                    else (s.stt as? SttSelection.Model)?.let { snapshot.nameOf(it.ref) } ?: stringResource(R.string.voice_source_device),
                     first = true, onClick = onOpenStt,
                     detail = if (listenBad) stringResource(R.string.call_mode_listen_device) else null, detailColor = c.warn,
                     modifier = Modifier.testTag("call-mode-listen"),

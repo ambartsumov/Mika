@@ -1,6 +1,7 @@
 package com.wangzan101.mika.plus.fast
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
 import android.app.NotificationManager
 import android.app.SearchManager
 import android.content.Context
@@ -17,12 +18,19 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
+import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
 import com.wangzan101.mika.core.agent.Turn
 import com.wangzan101.mika.plus.fast.FastIntent.SettingKind
 import com.wangzan101.mika.core.frontdesk.DeskBrain
 import com.wangzan101.mika.core.frontdesk.ReplyContext
 import kotlinx.serialization.json.JsonObject
+import java.io.File
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlin.random.Random
 
 /**
  * Выполняет [FastIntent] на телефоне без сети и возвращает, что сказать: [Outcome.Done] — сделано, [Outcome.Ask] —
@@ -97,10 +105,179 @@ class FastCommands(private val context: Context) {
         }
         FastIntent.Time -> LocalTime.now().let { done("Сейчас ${it.hour}:${"%02d".format(it.minute)}.") }
         FastIntent.Battery -> {
-            val pct = context.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            done("Заряд $pct процентов.")
+            val bm = context.getSystemService(BatteryManager::class.java)
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            done("Заряд $pct процентов" + if (bm.isCharging) ", заряжается." else ".")
+        }
+        FastIntent.Today -> {
+            val d = LocalDate.now()
+            val ru = Locale.forLanguageTag("ru")
+            done("Сегодня ${d.dayOfWeek.getDisplayName(TextStyle.FULL, ru)}, ${d.dayOfMonth} ${d.month.getDisplayName(TextStyle.FULL, ru)}.")
+        }
+        is FastIntent.Calc -> {
+            val r = when (i.op) {
+                '+' -> i.a + i.b
+                '-' -> i.a - i.b
+                '*' -> i.a * i.b
+                '/' -> if (i.b == 0.0) return done("На ноль делить нельзя.") else i.a / i.b
+                '%' -> i.a / 100 * i.b
+                else -> return null
+            }
+            done("Будет ${num(r)}.")
+        }
+        is FastIntent.RemindIn -> {
+            start(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, i.seconds)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, i.text).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+            done("Напомню через ${duration(i.seconds)}: ${i.text}.")
+        }
+        is FastIntent.RemindAt -> {
+            start(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, i.hour).putExtra(AlarmClock.EXTRA_MINUTES, i.minute)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, i.text).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+            done("Напомню в ${i.hour}:${"%02d".format(i.minute)}: ${i.text}.")
+        }
+        is FastIntent.RingerMode -> ringer(i.mode)
+        is FastIntent.Navigate -> {
+            val to = if (i.to in setOf("домой", "дом", "home")) "Home" else i.to
+            start(Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(to))))
+            done("Маршрут: ${i.to}.")
+        }
+        is FastIntent.MapSearch -> {
+            start(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(i.query))))
+            done("Ищу на карте: ${i.query}.")
+        }
+        is FastIntent.WebSearch -> {
+            start(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, i.query))
+            done("Ищу: ${i.query}.")
+        }
+        is FastIntent.OpenUrl -> { start(Intent(Intent.ACTION_VIEW, Uri.parse(i.url))); done("Открываю ${Uri.parse(i.url).host}.") }
+        FastIntent.Screenshot -> global(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "Скриншот готов.")
+        FastIntent.LockScreen -> global(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, "Блокирую.")
+        is FastIntent.Navigation -> when (i.nav) {
+            FastIntent.Nav.Home -> global(AccessibilityService.GLOBAL_ACTION_HOME, "Ок.")
+            FastIntent.Nav.Recents -> global(AccessibilityService.GLOBAL_ACTION_RECENTS, "Ок.")
+            FastIntent.Nav.Notifications -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "Ок.")
+            FastIntent.Nav.QuickSettings -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "Ок.")
+            // выключать сам не буду: показываю меню питания, нажать — за тобой
+            FastIntent.Nav.PowerMenu -> global(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG, "Меню питания.")
+        }
+        is FastIntent.Note -> {
+            notes().appendText("${LocalDateTime.now().withNano(0)}\t${i.text.replace('\n', ' ')}\n")
+            done("Записал.")
+        }
+        FastIntent.ReadNotes -> {
+            val last = notes().takeIf { it.exists() }?.readLines().orEmpty().filter { it.isNotBlank() }.takeLast(5)
+                .map { it.substringAfter('\t') }
+            done(if (last.isEmpty()) "Заметок пока нет." else "Последние заметки: " + last.joinToString(". ") + ".")
+        }
+        FastIntent.Coin -> done(if (Random.nextBoolean()) "Орёл." else "Решка.")
+        is FastIntent.Dice -> List(i.count) { Random.nextInt(1, 7) }.let { r ->
+            done(if (r.size == 1) "Выпало ${r[0]}." else "Выпало ${r.joinToString(" и ")}, всего ${r.sum()}.")
+        }
+        is FastIntent.RandomNumber -> done("${Random.nextInt(i.from, i.to + 1)}.")
+        is FastIntent.Camera -> when (i.mode) {
+            FastIntent.Capture.Selfie -> {
+                start(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                    .putExtra("android.intent.extras.CAMERA_FACING", 1).putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                    .putExtra("android.intent.extra.USE_FRONT_CAMERA", true))
+                done("Селфи-камера.")
+            }
+            FastIntent.Capture.Video -> { start(Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA)); done("Видеокамера.") }
+        }
+        is FastIntent.ClockCmd -> {
+            when (i.action) {
+                FastIntent.ClockAction.DismissAlarm -> start(Intent(AlarmClock.ACTION_DISMISS_ALARM).putExtra(AlarmClock.EXTRA_ALARM_SEARCH_MODE, AlarmClock.ALARM_SEARCH_MODE_NEXT))
+                FastIntent.ClockAction.DismissTimer -> start(Intent(AlarmClock.ACTION_DISMISS_TIMER))
+                FastIntent.ClockAction.ShowAlarms -> start(Intent(AlarmClock.ACTION_SHOW_ALARMS))
+                FastIntent.ClockAction.ShowTimers -> start(Intent(AlarmClock.ACTION_SHOW_TIMERS))
+                FastIntent.ClockAction.Stopwatch -> start(Intent("android.intent.action.SHOW_STOPWATCH"))
+            }
+            done("Ок.")
+        }
+        is FastIntent.Sms -> sms(i.to, i.text)
+        is FastIntent.Dial -> {
+            if (!granted(Manifest.permission.CALL_PHONE)) start(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", i.number, null)))
+            else start(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", i.number, null)))
+            done("Звоню на ${i.number}.")
+        }
+        is FastIntent.VolumeLevel -> {
+            val audio = context.getSystemService(AudioManager::class.java)
+            val s = AudioManager.STREAM_MUSIC
+            audio.setStreamVolume(s, (audio.getStreamMaxVolume(s) * i.percent + 50) / 100, 0)
+            done("Громкость ${i.percent} процентов.")
+        }
+        is FastIntent.BrightnessLevel -> brightnessTo(i.percent)
+        is FastIntent.Rotation -> {
+            if (!Settings.System.canWrite(context)) return askWriteSettings()
+            Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (i.on) 1 else 0)
+            done(if (i.on) "Автоповорот включён." else "Автоповорот выключен.")
+        }
+        is FastIntent.SettingsPage -> {
+            val (action, what) = when (i.page) {
+                FastIntent.Page.BatterySaver -> Settings.ACTION_BATTERY_SAVER_SETTINGS to "энергосбережение"
+                FastIntent.Page.Battery -> Intent.ACTION_POWER_USAGE_SUMMARY to "батарею"
+                FastIntent.Page.Sound -> Settings.ACTION_SOUND_SETTINGS to "звук"
+                FastIntent.Page.Display -> Settings.ACTION_DISPLAY_SETTINGS to "экран"
+                FastIntent.Page.Storage -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS to "память"
+                FastIntent.Page.Apps -> Settings.ACTION_APPLICATION_SETTINGS to "приложения"
+                FastIntent.Page.Accessibility -> Settings.ACTION_ACCESSIBILITY_SETTINGS to "специальные возможности"
+                FastIntent.Page.Security -> Settings.ACTION_SECURITY_SETTINGS to "безопасность"
+                FastIntent.Page.Developer -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS to "настройки разработчика"
+                FastIntent.Page.About -> Settings.ACTION_DEVICE_INFO_SETTINGS to "сведения о телефоне"
+            }
+            panel(action, what)
         }
     } }
+
+    // ---- система ----
+
+    private fun global(action: Int, say: String): Outcome? {
+        val a11y = ScreenAccessibility.instance.value ?: return done("Включи Мике специальные возможности, и это буду делать сам.")
+        return if (a11y.performGlobalAction(action)) done(say) else null
+    }
+
+    private fun ringer(mode: FastIntent.Ringer): Outcome {
+        val audio = context.getSystemService(AudioManager::class.java)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        // беззвучный (и выход из него) без доступа к «Не беспокоить» Android запрещает
+        if (!nm.isNotificationPolicyAccessGranted && (mode == FastIntent.Ringer.Silent || audio.ringerMode == AudioManager.RINGER_MODE_SILENT)) {
+            start(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            return done("Разреши Мике доступ к режиму «Не беспокоить», и дальше буду переключать сам.")
+        }
+        audio.ringerMode = when (mode) {
+            FastIntent.Ringer.Silent -> AudioManager.RINGER_MODE_SILENT
+            FastIntent.Ringer.Vibrate -> AudioManager.RINGER_MODE_VIBRATE
+            FastIntent.Ringer.Normal -> AudioManager.RINGER_MODE_NORMAL
+        }
+        return done(when (mode) {
+            FastIntent.Ringer.Silent -> "Беззвучный режим."
+            FastIntent.Ringer.Vibrate -> "Режим вибрации."
+            FastIntent.Ringer.Normal -> "Звук включён."
+        })
+    }
+
+    private fun notes() = File(context.filesDir, "plus-notes.txt")
+
+    private fun num(x: Double): String =
+        if (x == Math.rint(x) && kotlin.math.abs(x) < 1e15) x.toLong().toString()
+        else "%.2f".format(Locale.forLanguageTag("ru"), x).trimEnd('0').trimEnd(',')
+
+    private fun sms(spoken: String, text: String): Outcome? {
+        if (!granted(Manifest.permission.READ_CONTACTS)) return null
+        val all = contacts()
+        // сообщение не уходит само: открываем готовое СМС, отправить — одно касание
+        fun open(c: Contact): Outcome {
+            start(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(c.number))).putExtra("sms_body", text))
+            return done("Сообщение для ${c.name} готово, отправь.")
+        }
+        return when (val p = NameMatch.pick(spoken, all, { it.name })) {
+            is NameMatch.Pick.One -> open(p.hit.item)
+            is NameMatch.Pick.Ask -> {
+                val opts = p.options.map { it.item }
+                Outcome.Ask("Кому именно: ${opts.joinToString(", ", limit = 4) { it.name }}?", opts.map { it.name }) { k -> (open(opts[k]) as? Outcome.Done)?.say }
+            }
+            NameMatch.Pick.None -> done("Не нашёл «$spoken» в контактах.")
+        }
+    }
 
     private fun done(say: String) = Outcome.Done(say)
 
@@ -210,12 +387,22 @@ class FastCommands(private val context: Context) {
         return done("Открыл $what.")
     }
 
+    private fun askWriteSettings(): Outcome {
+        start(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")))
+        return done("Разреши Мике менять настройки, и дальше буду делать это сам.")
+    }
+
+    private fun brightnessTo(percent: Int): Outcome {
+        if (!Settings.System.canWrite(context)) return askWriteSettings()
+        val cr = context.contentResolver
+        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (percent * 255 / 100).coerceIn(5, 255))
+        return done("Яркость $percent процентов.")
+    }
+
     private fun brightness(up: Boolean): Outcome {
         val cr = context.contentResolver
-        if (!Settings.System.canWrite(context)) {
-            start(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")))
-            return done("Разреши Мике менять настройки, и дальше яркость буду менять сам.")
-        }
+        if (!Settings.System.canWrite(context)) return askWriteSettings()
         Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
         val cur = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
         Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (cur + if (up) 64 else -64).coerceIn(10, 255))

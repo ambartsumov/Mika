@@ -68,7 +68,7 @@ import com.wangzan101.mika.voice.model.VoiceModelRef
 import com.wangzan101.mika.voice.model.VoiceVoices
 import com.wangzan101.mika.core.model.TtsRequest
 import com.wangzan101.mika.calls.ui.callModeLine
-import com.wangzan101.mika.calls.ui.listenUnusableForCalls
+import com.wangzan101.mika.calls.ui.listenMissingForMikaCall
 import com.wangzan101.mika.settings.ui.models.ModelIdStyle
 import com.wangzan101.mika.settings.ui.models.Page
 import com.wangzan101.mika.settings.ui.models.listed
@@ -373,7 +373,7 @@ internal fun VoiceHubSection(
             onClick = onTts, modifier = Modifier.testTag("voice-hub-tts")) { RowChevron() }
         val engine = selections.resolvedEngine
         val needsSetup = when (engine) {
-            CallEngine.Standard -> selections.listenUnusableForCalls() || selections.tts == null
+            CallEngine.Standard -> selections.listenMissingForMikaCall(LocalContext.current)
             CallEngine.Realtime -> realtimeName == null
         }
         ListRow(MikaIcons.Handset, stringResource(R.string.voice_hub_call_mode), callModeLine(snapshot, engine),
