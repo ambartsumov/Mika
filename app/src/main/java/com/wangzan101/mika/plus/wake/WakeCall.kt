@@ -26,16 +26,23 @@ import kotlinx.coroutines.withContext
  * Разговор по «Эй, Мика» без окна: тот же голосовой звонок Mika (слушать → думать → говорить), но собранный
  * вне экрана, а на экране только маленький кружок у края ([WakeBubble]). Микрофон и процесс держит уже
  * работающий [WakeWordService] (он сам отдаёт микрофон, пока идёт разговор), поэтому второй foreground-сервис
- * из фона не поднимаем — Android его бы не дал. Разговор кончается сам, если [QUIET_MS] никто ничего не сказал,
- * или по нажатию на кружок. Звонок сохраняется в текущий диалог, как обычный.
+ * из фона не поднимаем — Android его бы не дал. Разговор короткий, как у колонки: после ответа Mika ждёт
+ * уточнение [FOLLOW_UP_MS]; голос рядом продлевает ожидание, но не дольше [LISTEN_MAX_MS], чтобы чужой разговор
+ * в комнате не держал микрофон. Не больше [MAX_REPLIES] ответов на одно «Эй, Мика» и [CALL_MAX_MS] всего;
+ * дальше — снова только ключевая фраза. Нажатие на кружок кончает сразу. Звонок сохраняется в текущий диалог.
  *
  * Если голосовой звонок не настроен (нет модели распознавания/голоса) — возвращает false, и тогда открывается
  * обычное окно Mika, где видно, что настроить.
  */
 object WakeCall {
     private const val TAG = "MikaWake"
-    /** Столько тишины (ни ты не говоришь, ни Mika, ни задача не идёт) — и разговор кончается сам. */
-    private const val QUIET_MS = 12_000L
+    /** Столько ждём, что ты скажешь (после «Эй, Мика» или после ответа Mika), — и разговор кончается сам. */
+    private const val FOLLOW_UP_MS = 8_000L
+    /** Одна фаза «слушаю» не дольше этого, даже если рядом всё время говорят. */
+    private const val LISTEN_MAX_MS = 25_000L
+    /** Ответов на одно «Эй, Мика»: дальше снова нужна ключевая фраза. */
+    private const val MAX_REPLIES = 3
+    private const val CALL_MAX_MS = 180_000L
     /** Сбой связи: звонок сам повторяет попытку; не поднялся за это время — заканчиваем. */
     private const val FAILED_GRACE_MS = 10_000L
     /** Не соединился за это время (нет сети, модель не отвечает) — заканчиваем, кружок не висит. */
@@ -93,10 +100,20 @@ object WakeCall {
         controller = c
         this.scope = scope
         bubble = if (Settings.canDrawOverlays(app)) WakeBubble(app) { call.session.hangup() }.also { it.show() } else null
-        // тишина: таймер заводится заново на каждой смене хода, пока ты говоришь и пока идёт задача
-        var lastSound = android.os.SystemClock.elapsedRealtime()
+        // фаза «слушаю» начинается на каждой смене хода; голос продлевает её, но не дальше LISTEN_MAX_MS
+        val begun = android.os.SystemClock.elapsedRealtime()
+        var listenFrom = begun
+        var lastSound = begun
+        var replies = 0
         scope.launch { call.session.micLevel.collect { if (it > VOICE_LEVEL) lastSound = android.os.SystemClock.elapsedRealtime() } }
-        scope.launch { call.session.turn.collect { bubble?.turn(it); lastSound = android.os.SystemClock.elapsedRealtime() } }
+        scope.launch {
+            call.session.turn.collect {
+                bubble?.turn(it)
+                if (it == VoiceCallTurn.Thinking) replies++
+                listenFrom = android.os.SystemClock.elapsedRealtime()
+                lastSound = listenFrom
+            }
+        }
         scope.launch {
             delay(CONNECT_MS)
             if (call.session.state.value !is VoiceCallState.Active && call.session.state.value !is VoiceCallState.Ended) {
@@ -107,8 +124,13 @@ object WakeCall {
             while (true) {
                 delay(1_000)
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (call.busy.value || call.session.turn.value != VoiceCallTurn.Listening) lastSound = now
-                if (call.session.state.value is VoiceCallState.Active && now - lastSound >= QUIET_MS) {
+                if (call.busy.value || call.session.turn.value != VoiceCallTurn.Listening) {
+                    listenFrom = now
+                    lastSound = now
+                }
+                val listening = call.session.turn.value == VoiceCallTurn.Listening && !call.busy.value
+                val done = listening && (now - lastSound >= FOLLOW_UP_MS || now - listenFrom >= LISTEN_MAX_MS || replies >= MAX_REPLIES)
+                if (call.session.state.value is VoiceCallState.Active && (done || listening && now - begun >= CALL_MAX_MS)) {
                     call.session.end(EndReason.Idle)
                     break
                 }
