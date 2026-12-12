@@ -43,7 +43,9 @@ internal suspend fun AgentLoop.prepareOpening(raw: String, rawPrior: List<Turn>)
     val priorTurns = shots.collapse(rawPrior)
     // 通知提醒那一轮没有用户的话,不算进「之前几轮用户说的话」
     earlierGoals = priorTurns.filterNot(NoticeTurn::isNotice).map { it.userText }
-    val context = Conversation.context(priorTurns)
+    // Mika Plus: больше прошлых ходов (и с инструментами) — по размеру окна модели; эта часть пишется раз за задачу и кешируется
+    val context = Conversation.context(priorTurns, maxTurns = PRIOR_TURNS, maxTokens = priorBudget(model.capabilities.contextTokens),
+        trails = toolTrails(priorTurns.takeLast(PRIOR_TURNS)))
     // 仅「上一轮用户明确确认 + 再上一轮助手建议/提问」可供 memory_save 跨轮引用;更早轮次与助手原文不收。
     val confirmation = rawPrior.lastOrNull()
     val proposal = rawPrior.dropLast(1).lastOrNull()
@@ -184,3 +186,36 @@ internal suspend fun AgentLoop.appendSteers(history: MutableList<Message>, updat
     }
     return updates.isNotEmpty()
 }
+
+/** Mika Plus: сколько прошлых ходов разговора брать в контекст. */
+internal const val PRIOR_TURNS = 12
+
+/** Прошлые ходы: 1/32 окна модели, от 2 500 до 12 000 токенов (окно не известно — как было). */
+internal fun priorBudget(contextTokens: Int?): Int = ((contextTokens ?: 0) / 32).coerceIn(2_500, 12_000)
+
+/**
+ * Какие инструменты вызывались в прошлых ходах, по их записям: «phone_launch_app(Telegram) → phone_tap → web_search(курс доллара)».
+ * Записи уже обезличены ([Redactor]); подряд одинаковые схлопываются; нет записей — ход без строчки.
+ */
+internal suspend fun AgentLoop.toolTrails(turns: List<Turn>): Map<String, String> {
+    val records = tools.ctx.config.runRecords ?: return emptyMap()
+    val out = mutableMapOf<String, String>()
+    for (t in turns) {
+        val runId = t.runId ?: continue
+        val events: List<RunEvent> = try { records.events(runId) } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+        val calls = events.filterIsInstance<RunEvent.ModelReply>().mapNotNull { r -> r.tool?.let { tool -> tool to firstArg(r.argsJson) } }
+        val trail = calls.fold(mutableListOf<String>()) { acc, (tool, arg) ->
+            val item = if (arg.isNullOrBlank()) tool else "$tool($arg)"
+            if (acc.lastOrNull() != item) acc += item
+            acc
+        }
+        if (trail.isNotEmpty()) out[runId] = trail.takeLast(TRAIL_MAX).joinToString(" → ")
+    }
+    return out
+}
+
+private const val TRAIL_MAX = 15
+
+/** Первое строковое значение аргументов, коротко: по нему понятно, что открывали или искали. */
+private fun firstArg(json: String?): String? =
+    json?.let { Regex(""""[a-z_]+"\s*:\s*"([^"]{1,200})"""").find(it)?.groupValues?.get(1) }?.let { if (it.length > 40) it.take(40) + "…" else it }

@@ -82,11 +82,14 @@ object Conversation {
      * 把之前的轮次做成一条用户角色的参考消息,最近的在最后;整条超过 [maxTokens](按 [TokenEstimate])就丢掉较早的轮次。
      * 只剩一轮还超长时各字段分别截断(用户原话和结局都留一段),仍超长再整段截断。没有轮次返回 null。
      */
-    fun context(turns: List<Turn>, maxTurns: Int = 5, maxTokens: Int = 2_500): Message? {
+    fun context(turns: List<Turn>, maxTurns: Int = 5, maxTokens: Int = 2_500, trails: Map<String, String> = emptyMap()): Message? {
         var recent = turns.takeLast(maxTurns.coerceAtLeast(0))
         if (recent.isEmpty()) return null
         val header = "$HEADER\n"
-        fun render(ts: List<Turn>, clip: Int) = ts.mapIndexed { i, t -> line(i + 1, t, clip) }.joinToString("\n")
+        fun render(ts: List<Turn>, clip: Int) = ts.mapIndexed { i, t ->
+            // Mika Plus: как в Codex — помнить не только что сказали, но и какими инструментами это делалось
+            line(i + 1, t, clip) + (t.runId?.let(trails::get)?.let { "; tools Mika used: ${it.clip(clip)}" } ?: "")
+        }.joinToString("\n")
         while (recent.size > 1 && TokenEstimate.of(header + render(recent, Int.MAX_VALUE)) > maxTokens) recent = recent.drop(1)
         var body = render(recent, Int.MAX_VALUE)
         val room = (maxTokens - TokenEstimate.of(header)).coerceAtLeast(20)
