@@ -6,7 +6,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 dest="$HOME/.local/share/mika-pc"
 mkdir -p "$dest"
-cp "$here/mika_pc.py" "$here/pc_input.py" "$here/requirements.txt" "$dest/"
+cp "$here/mika_pc.py" "$here/pc_input.py" "$here/pc_commands.py" "$here/requirements.txt" "$dest/"
 if command -v uv >/dev/null; then
   uv venv -q --allow-existing "$dest/venv"
   uv pip install -q --python "$dest/venv/bin/python" -r "$dest/requirements.txt"

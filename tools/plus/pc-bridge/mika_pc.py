@@ -26,6 +26,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 
+import pc_commands
 import pc_input
 
 MAC = sys.platform == "darwin"
@@ -527,6 +528,23 @@ if SHELL_ON:
         except subprocess.TimeoutExpired:
             return "timed out"
         return (f"exit {p.returncode}\n" + (p.stdout + p.stderr)[-6000:]).strip()
+
+
+@mcp.custom_route("/cmd", methods=["POST"])
+async def instant_command(request):
+    """Phone's fast path: {"text": "<phrase>"} → {"ok": true, "say": "..."} or {"ok": false} (then the model handles it)."""
+    from starlette.concurrency import run_in_threadpool
+    from starlette.responses import JSONResponse
+
+    body = await request.json()
+    cmd = pc_commands.parse(str(body.get("text", "")))
+    if cmd is None:
+        return JSONResponse({"ok": False})
+    try:
+        say = await run_in_threadpool(pc_commands.execute, cmd, sys.modules[__name__])
+    except Exception as e:  # noqa: BLE001 — the phone just says it failed
+        return JSONResponse({"ok": True, "say": f"Не получилось: {e}"})
+    return JSONResponse({"ok": True, "say": say, "host": HOST_NAME})
 
 
 # ---------------------------------------------------------------- auth + serve

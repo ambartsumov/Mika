@@ -58,6 +58,24 @@ sealed interface FastIntent {
     data class Rotation(val on: Boolean) : FastIntent
     enum class Page { BatterySaver, Sound, Display, Storage, Apps, Battery, Accessibility, Security, Developer, About }
     data class SettingsPage(val page: Page) : FastIntent
+    /** Время в другом городе: [zone] — id часового пояса. */
+    data class TimeIn(val city: String, val zone: String) : FastIntent
+    /** «сколько будет 10 миль в километрах»: [from]/[to] — ключи из [UNITS]. */
+    data class Convert(val value: Double, val from: String, val to: String) : FastIntent
+    data class DaysUntil(val month: Int, val day: Int, val label: String) : FastIntent
+    data class TimeUntil(val hour: Int, val minute: Int) : FastIntent
+    data class Translate(val text: String, val lang: String) : FastIntent
+    enum class InfoKind { Storage, Ram, Android, Ip, Wifi, WhereAmI, WhoCalled, LastSms }
+    data class PhoneInfo(val kind: InfoKind) : FastIntent
+    data object Redial : FastIntent
+    data object LastPhoto : FastIntent
+    data object Repeat : FastIntent
+    enum class Stream { Ring, Alarm, Notification }
+    data class StreamVolume(val stream: Stream, val percent: Int) : FastIntent
+    /** Такси: [request] — что сказал владелец после «закажи такси» (точки, тариф, приложение); разбирает задача. */
+    data class Taxi(val request: String) : FastIntent
+    /** Утренняя сводка текстом: прямо сейчас ([hour] null, [off] false), каждый день в [hour]:[minute], или выключить. */
+    data class Brief(val hour: Int? = null, val minute: Int = 0, val off: Boolean = false) : FastIntent
 
     companion object {
         fun parse(raw: String): FastIntent? {
@@ -67,8 +85,10 @@ sealed interface FastIntent {
             voiceNote(raw.replace(uRegex("""(?i)^\s*(эй[,\s]+)?(мика|mika|hey mika)[,\s!.]*"""), "").trim())?.let { return it }
             note(raw, t)?.let { return it }
             sms(t)?.let { return it }
+            taxi(raw, t)?.let { return it }
             if (t.split(' ').size > 10) return null
-            return note(raw, t) ?: remind(t) ?: clockCmd(t) ?: alarm(t) ?: timer(t) ?: torch(t) ?: screen(t) ?: nav(t) ?: chance(t) ?:
+            return taxi(raw, t) ?: brief(t) ?: phoneInfo(t) ?: worldTime(t) ?: convert(t) ?: until(t) ?: translate(raw, t) ?:
+                streamVolume(t) ?: presetTimer(t) ?: misc(t) ?: note(raw, t) ?: remind(t) ?: clockCmd(t) ?: alarm(t) ?: timer(t) ?: torch(t) ?: screen(t) ?: nav(t) ?: chance(t) ?:
                 capture(t) ?: rotation(t) ?: page(t) ?: ringer(t) ?: setting(t) ?: volume(t) ?: levels(t) ?: media(t) ?: sms(t) ?:
                 navigate(t) ?: mapSearch(t) ?: search(t) ?: url(t) ?: calc(t) ?: open(t) ?: music(t) ?: dial(t) ?: call(t) ?: time(t) ?:
                 today(t) ?: battery(t)
@@ -206,8 +226,18 @@ sealed interface FastIntent {
         )
 
         private fun calc(t: String): Calc? {
+            uRegex("""^(корень|квадратный корень) (из )?(.+)$""").find(t)?.let { r -> calcNumber(r.groupValues[3])?.let { return Calc(it, 'r', 0.0) } }
+            uRegex("""^(раздели|подели|split) (.+?) (на|between) (.+?)( человек\w*| людей)?$""").find(t)?.let { r ->
+                val a = calcNumber(r.groupValues[2]); val b = calcNumber(r.groupValues[4]) ?: splitCount[r.groupValues[4]]
+                if (a != null && b != null) return Calc(a, '/', b)
+            }
             val m = uRegex("""^(сколько будет|посчитай|вычисли|calculate|what is|what's)\s+(.+)$""").find(t) ?: return null
             val expr = m.groupValues[2].trim()
+            uRegex("""^(.+?) в (степени|квадрате|кубе) ?(.*)$""").find(expr)?.let { r ->
+                val a = calcNumber(r.groupValues[1]) ?: return null
+                val b = when (r.groupValues[2]) { "квадрате" -> 2.0; "кубе" -> 3.0; else -> calcNumber(r.groupValues[3]) ?: return null }
+                return Calc(a, '^', b)
+            }
             for ((op, words) in calcOps) {
                 val e = uRegex("""^(.+?)\s*(?:$words)\s*(.+)$""").find(expr) ?: continue
                 val a = calcNumber(e.groupValues[1]) ?: continue
@@ -226,8 +256,149 @@ sealed interface FastIntent {
             return number(w)?.toDouble()
         }
 
+        private val splitCount = mapOf("двоих" to 2.0, "троих" to 3.0, "четверых" to 4.0, "пятерых" to 5.0, "шестерых" to 6.0)
+
         private val hundreds = mapOf("сто" to 100, "двести" to 200, "триста" to 300, "четыреста" to 400, "пятьсот" to 500,
             "шестьсот" to 600, "семьсот" to 700, "восемьсот" to 800, "девятьсот" to 900, "тысяча" to 1000)
+
+        // ---- такси и сводка ----
+        private val taxiHead = uRegex("""(?i)^\s*(?:(?:эй[,\s]+)?(?:мика|mika)[,\s!.]*)?(закажи|вызови|возьми|найди|поймай|order|book|call)\s+(мне\s+)?(такси|тачку|машину|таксишку|a\s+taxi|taxi|grab|bolt|граб|болт)\b[,:]?\s*""")
+
+        private fun taxi(raw: String, t: String): Taxi? {
+            if (!taxiHead.containsMatchIn(t)) return null
+            val m = taxiHead.find(raw) ?: return Taxi("")
+            return Taxi(raw.substring(m.range.last + 1).trim().trimEnd('.', '!'))
+        }
+
+        private fun brief(t: String): Brief? {
+            if (!uRegex("""\b(сводк\w*|брифинг\w*|briefing|что нового за ночь|что я пропустил)\b""").containsMatchIn(t)) return null
+            if (uRegex("""\b(выключи|отключи|убери|не присылай|отмени|stop)\b""").containsMatchIn(t)) return Brief(off = true)
+            if (uRegex("""\b(каждый день|каждое утро|по утрам|ежедневно|every day|every morning)\b|\b(включи|настрой|присылай)\b""").containsMatchIn(t)) {
+                val at = uRegex("""\bв\s+(.+)$""").find(t)?.groupValues?.get(1)
+                val (h, m) = at?.let { clock(it) } ?: (8 to 0)
+                return if (h in 0..23 && m in 0..59) Brief(h, m) else null
+            }
+            return Brief()
+        }
+
+        // ---- справки о телефоне ----
+        private fun phoneInfo(t: String): PhoneInfo? = when {
+            uRegex("""^(сколько )?(свободно(го)? )?(места|памяти)( осталось| свободно)?( на телефоне)?$|^(память|хранилище) телефона$""").matches(t) -> PhoneInfo(InfoKind.Storage)
+            uRegex("""^(сколько )?(оперативк\w*|оперативной памяти|озу|ram)( свободно| занято)?$""").matches(t) -> PhoneInfo(InfoKind.Ram)
+            uRegex("""^(какая )?версия (андроид\w*|android|системы|прошивки)$""").matches(t) -> PhoneInfo(InfoKind.Android)
+            uRegex("""^(какой )?(мой )?(ip|айпи)( адрес)?( телефона)?$""").matches(t) -> PhoneInfo(InfoKind.Ip)
+            uRegex("""^(к какому|какой) (вайфаю|вай фаю|wi-?fi|вайфай)( подключен\w*)?$""").matches(t) -> PhoneInfo(InfoKind.Wifi)
+            uRegex("""^(где я( нахожусь)?|какой (тут|здесь) адрес|мой адрес|where am i)$""").matches(t) -> PhoneInfo(InfoKind.WhereAmI)
+            uRegex("""^(кто (мне )?звонил|последние звонки|пропущенные( звонки)?|who called( me)?)$""").matches(t) -> PhoneInfo(InfoKind.WhoCalled)
+            uRegex("""^(прочитай |покажи )?(последнее|последние) (смс|сообщени\w*|эсэмэс\w*)$""").matches(t) -> PhoneInfo(InfoKind.LastSms)
+            else -> null
+        }
+
+        private fun misc(t: String): FastIntent? = when {
+            uRegex("""^(перезвони|набери (последн\w*|обратно)|позвони обратно|call back)$""").matches(t) -> Redial
+            uRegex("""^(открой |покажи )?(последн\w* (фото|фотк\w*|снимок|картинк\w*|скриншот)|last photo)$""").matches(t) -> LastPhoto
+            uRegex("""^(повтори|что ты сказал\w*|еще раз|repeat( that)?|say again)$""").matches(t) -> Repeat
+            else -> null
+        }
+
+        // ---- мировое время ----
+        private val cities = listOf(
+            "москв" to "Europe/Moscow", "ашхабад" to "Asia/Ashgabat", "туркмени" to "Asia/Ashgabat", "куала" to "Asia/Kuala_Lumpur",
+            "малайзи" to "Asia/Kuala_Lumpur", "лондон" to "Europe/London", "нью-?йорк" to "America/New_York", "дуба" to "Asia/Dubai",
+            "стамбул" to "Europe/Istanbul", "турци" to "Europe/Istanbul", "токио" to "Asia/Tokyo", "пекин" to "Asia/Shanghai",
+            "китае?" to "Asia/Shanghai", "сингапур" to "Asia/Singapore", "лос-?анджелес" to "America/Los_Angeles",
+            "берлин" to "Europe/Berlin", "париж" to "Europe/Paris", "ташкент" to "Asia/Tashkent", "алмат" to "Asia/Almaty",
+            "бангкок" to "Asia/Bangkok", "сеул" to "Asia/Seoul", "сидне" to "Australia/Sydney",
+        )
+
+        private fun worldTime(t: String): TimeIn? {
+            val m = uRegex("""^(сколько (сейчас )?времени|который (сейчас )?час|какое время|время|what time is it)\s+(в|во|in)\s+(.+)$""").find(t) ?: return null
+            val city = m.groupValues[5]
+            val zone = cities.firstOrNull { (k, _) -> uRegex("""^$k""").containsMatchIn(city) }?.second ?: return null
+            return TimeIn(city, zone)
+        }
+
+        // ---- единицы ----
+        /** Ключ → (во что считается, множитель к базе). Температура — отдельно. */
+        val UNITS = mapOf(
+            "km" to ("m" to 1000.0), "m" to ("m" to 1.0), "cm" to ("m" to 0.01), "mi" to ("m" to 1609.344), "ft" to ("m" to 0.3048),
+            "in" to ("m" to 0.0254), "kg" to ("g" to 1000.0), "g" to ("g" to 1.0), "lb" to ("g" to 453.592), "oz" to ("g" to 28.3495),
+            "l" to ("ml" to 1000.0), "ml" to ("ml" to 1.0), "gal" to ("ml" to 3785.41), "c" to ("t" to 1.0), "f" to ("t" to 1.0),
+        )
+        private val unitWords = listOf(
+            "km" to """километр\w*|км|kilometers?|km""", "cm" to """сантиметр\w*|см|cm""", "mi" to """мил\w*|miles?""",
+            "ft" to """фут\w*|feet|foot""", "in" to """дюйм\w*|inch\w*""", "m" to """метр\w*|meters?""",
+            "kg" to """килограмм\w*|кило|кг|kg|kilograms?""", "lb" to """фунт\w*|pounds?|lbs?""", "oz" to """унци\w*|ounces?""",
+            "g" to """грамм\w*|grams?""", "ml" to """миллилитр\w*|мл|ml""", "l" to """литр\w*|liters?""", "gal" to """галлон\w*|gallons?""",
+            "c" to """градус\w* цельси\w*|цельси\w*|celsius""", "f" to """градус\w* фаренгейт\w*|фаренгейт\w*|fahrenheit""",
+        )
+
+        private fun unitOf(s: String): String? = unitWords.firstOrNull { (_, p) -> uRegex("""^($p)$""").matches(s.trim()) }?.first
+
+        private fun convert(t: String): Convert? {
+            val m = uRegex("""^(сколько будет |сколько |переведи |convert )?(\S+(?: \S+)?) (.+?) (в|во|to|in) (.+)$""").find(t) ?: return null
+            val value = calcNumber(m.groupValues[2]) ?: return null
+            val from = unitOf(m.groupValues[3]) ?: return null
+            val to = unitOf(m.groupValues[5]) ?: return null
+            if (UNITS[from]?.first != UNITS[to]?.first) return null
+            return Convert(value, from, to)
+        }
+
+        // ---- сколько осталось ----
+        private val months = listOf("январ", "феврал", "март", "апрел", "ма[яй]", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр")
+
+        private fun until(t: String): FastIntent? {
+            if (uRegex("""^сколько (дней )?(осталось )?до нового года$""").matches(t)) return DaysUntil(1, 1, "Нового года")
+            uRegex("""^сколько (дней )?(осталось )?до (\d{1,2}|\S+) (\S+)$""").find(t)?.let { m ->
+                val day = number(m.groupValues[3]) ?: ordinalDay[m.groupValues[3]] ?: return@let
+                val month = months.indexOfFirst { uRegex("""^$it""").containsMatchIn(m.groupValues[4]) }
+                if (month >= 0 && day in 1..31) return DaysUntil(month + 1, day, "${m.groupValues[3]} ${m.groupValues[4]}")
+            }
+            uRegex("""^сколько (времени )?(осталось )?до (\d{1,2}[:.\s]\d{2}|\d{1,2} (часов|часа|утра|вечера))$""").find(t)?.let { m ->
+                val (h, min) = clock(m.groupValues[3]) ?: return null
+                val hh = if (uRegex("""вечера""").containsMatchIn(m.groupValues[3]) && h in 1..11) h + 12 else h
+                return TimeUntil(hh, min)
+            }
+            return null
+        }
+
+        private val ordinalDay = mapOf("первого" to 1, "второго" to 2, "третьего" to 3, "пятого" to 5, "десятого" to 10, "пятнадцатого" to 15,
+            "двадцатого" to 20, "двадцать пятого" to 25, "тридцатого" to 30, "тридцать первого" to 31)
+
+        private fun translate(raw: String, t: String): Translate? {
+            val m = uRegex("""^(переведи|как будет|translate)\s+(.+?)\s+(на|по|to|in)[-\s]?(английск\w*|русск\w*|туркменск\w*|малайск\w*|китайск\w*|турецк\w*|english|russian)$""").find(t) ?: return null
+            val lang = when {
+                m.groupValues[4].startsWith("англ") || m.groupValues[4] == "english" -> "en"
+                m.groupValues[4].startsWith("рус") || m.groupValues[4] == "russian" -> "ru"
+                m.groupValues[4].startsWith("туркм") -> "tk"
+                m.groupValues[4].startsWith("малай") -> "ms"
+                m.groupValues[4].startsWith("китай") -> "zh-CN"
+                else -> "tr"
+            }
+            val i = raw.lowercase().replace('ё', 'е').indexOf(m.groupValues[2])
+            return Translate(if (i >= 0) raw.substring(i, i + m.groupValues[2].length) else m.groupValues[2], lang)
+        }
+
+        private fun streamVolume(t: String): StreamVolume? {
+            val stream = when {
+                uRegex("""\b(звонка|рингтона|ring)\b""").containsMatchIn(t) -> Stream.Ring
+                uRegex("""\b(будильника|alarm)\b""").containsMatchIn(t) -> Stream.Alarm
+                uRegex("""\b(уведомлени\w*|notifications?)\b""").containsMatchIn(t) -> Stream.Notification
+                else -> return null
+            }
+            if (!uRegex("""\b(громкость|звук|volume)\b""").containsMatchIn(t)) return null
+            return StreamVolume(stream, percent(t) ?: return null)
+        }
+
+        private fun presetTimer(t: String): Timer? = when {
+            uRegex("""^(таймер )?(для |на )?(чай|чая)$""").matches(t) -> Timer(180)
+            uRegex("""^(таймер )?(для |на )?яйц\w* всмятку$""").matches(t) -> Timer(360)
+            uRegex("""^(таймер )?(для |на )?(яйц\w*|яйц\w* вкрутую)$""").matches(t) -> Timer(600)
+            uRegex("""^(таймер )?(для |на )?(пасты|макарон|спагетти)$""").matches(t) -> Timer(540)
+            uRegex("""^(таймер )?(для |на )?(планк\w*)$""").matches(t) -> Timer(60)
+            uRegex("""^(таймер )?(для |на )?(помидор\w*|pomodoro|фокус\w*)$""").matches(t) -> Timer(1500)
+            else -> null
+        }
 
         // ---- заметки ----
         private val noteHead = uRegex("""(?i)^\s*(эй[,\s]+)?(мика|mika)?[,\s!.]*(запиши|сохрани|добавь|создай заметку|new note|take a note|note)\s*(заметку|в заметки|в заметки что|себе|что)?[,:]?\s+""")

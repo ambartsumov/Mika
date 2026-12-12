@@ -28,6 +28,8 @@ import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.random.Random
@@ -36,7 +38,7 @@ import kotlin.random.Random
  * Выполняет [FastIntent] на телефоне без сети и возвращает, что сказать: [Outcome.Done] — сделано, [Outcome.Ask] —
  * нужно уточнить (несколько похожих контактов или приложений); null — не вышло, тогда фраза уходит модели.
  */
-class FastCommands(private val context: Context) {
+class FastCommands(internal val context: Context) {
     sealed interface Outcome {
         data class Done(val say: String) : Outcome
         /** Вопрос «какой именно?»; [options] — подписи вариантов, [act] выполняет выбранный и возвращает фразу. */
@@ -121,6 +123,8 @@ class FastCommands(private val context: Context) {
                 '*' -> i.a * i.b
                 '/' -> if (i.b == 0.0) return done("На ноль делить нельзя.") else i.a / i.b
                 '%' -> i.a / 100 * i.b
+                '^' -> Math.pow(i.a, i.b)
+                'r' -> if (i.a < 0) return done("Корень из отрицательного не извлечь.") else kotlin.math.sqrt(i.a)
                 else -> return null
             }
             done("Будет ${num(r)}.")
@@ -226,7 +230,153 @@ class FastCommands(private val context: Context) {
             }
             panel(action, what)
         }
+        is FastIntent.TimeIn -> ZonedDateTime.now(ZoneId.of(i.zone)).let { done("В ${i.city.replaceFirstChar { c -> c.uppercase() }} сейчас ${it.hour}:${"%02d".format(it.minute)}.") }
+        is FastIntent.Convert -> {
+            val r = if (i.from == "c" && i.to == "f") i.value * 9 / 5 + 32
+            else if (i.from == "f" && i.to == "c") (i.value - 32) * 5 / 9
+            else if (i.from == i.to) i.value
+            else i.value * FastIntent.UNITS.getValue(i.from).second / FastIntent.UNITS.getValue(i.to).second
+            done("${num(i.value)} ${UNIT_NAMES[i.from]} — это ${num(r)} ${UNIT_NAMES[i.to]}.")
+        }
+        is FastIntent.DaysUntil -> {
+            val today = LocalDate.now()
+            var d = LocalDate.of(today.year, i.month, i.day.coerceAtMost(java.time.YearMonth.of(today.year, i.month).lengthOfMonth()))
+            if (d.isBefore(today)) d = d.plusYears(1)
+            val n = java.time.temporal.ChronoUnit.DAYS.between(today, d)
+            done(if (n == 0L) "Это сегодня." else "До ${i.label} $n ${plural(n, "день", "дня", "дней")}.")
+        }
+        is FastIntent.TimeUntil -> {
+            val now = LocalDateTime.now()
+            var at = now.withHour(i.hour).withMinute(i.minute).withSecond(0)
+            if (!at.isAfter(now)) at = at.plusDays(1)
+            val min = java.time.Duration.between(now, at).toMinutes().toInt()
+            done("Осталось ${duration(min * 60)}.")
+        }
+        is FastIntent.Translate -> {
+            start(Intent(Intent.ACTION_VIEW, Uri.parse("https://translate.google.com/?sl=auto&tl=${i.lang}&op=translate&text=" + Uri.encode(i.text))))
+            done("Открыл перевод.")
+        }
+        is FastIntent.PhoneInfo -> info(i.kind)
+        FastIntent.Redial -> redial()
+        FastIntent.LastPhoto -> lastPhoto()
+        FastIntent.Repeat -> null // повторяет FastBrain: он помнит, что сказал
+        is FastIntent.StreamVolume -> {
+            val audio = context.getSystemService(AudioManager::class.java)
+            val stream = when (i.stream) {
+                FastIntent.Stream.Ring -> AudioManager.STREAM_RING
+                FastIntent.Stream.Alarm -> AudioManager.STREAM_ALARM
+                FastIntent.Stream.Notification -> AudioManager.STREAM_NOTIFICATION
+            }
+            audio.setStreamVolume(stream, (audio.getStreamMaxVolume(stream) * i.percent + 50) / 100, 0)
+            done("Готово, ${i.percent} процентов.")
+        }
+        is FastIntent.Taxi -> done(FastTasks.startTaxi(context, i.request))
+        is FastIntent.Brief -> done(when {
+            i.off -> FastTasks.stopBrief(context)
+            i.hour != null -> FastTasks.scheduleBrief(context, i.hour, i.minute)
+            else -> FastTasks.startBrief(context)
+        })
     } }
+
+    // ---- справки ----
+
+    @Suppress("CyclomaticComplexMethod")
+    private fun info(kind: FastIntent.InfoKind): Outcome? = when (kind) {
+        FastIntent.InfoKind.Storage -> android.os.StatFs(android.os.Environment.getDataDirectory().path).let {
+            done("Свободно ${it.availableBytes / 1_000_000_000} из ${it.totalBytes / 1_000_000_000} ГБ.")
+        }
+        FastIntent.InfoKind.Ram -> android.app.ActivityManager.MemoryInfo().also {
+            context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it)
+        }.let { done("Оперативки свободно %.1f из %.1f ГБ.".format(it.availMem / 1e9, it.totalMem / 1e9)) }
+        FastIntent.InfoKind.Android -> done("Android ${android.os.Build.VERSION.RELEASE}, ${android.os.Build.MODEL}.")
+        FastIntent.InfoKind.Ip -> java.net.NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .filter { !it.isLoopbackAddress && it is java.net.Inet4Address }.map { it.hostAddress }
+            .let { done(if (it.isEmpty()) "Нет сети." else "IP: ${it.joinToString(", ")}.") }
+        FastIntent.InfoKind.Wifi -> {
+            @Suppress("DEPRECATION")
+            val ssid = context.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo?.ssid?.trim('"')
+            done(if (ssid.isNullOrBlank() || ssid == "<unknown ssid>") "Не вижу название сети: Wi-Fi выключен или нет доступа к геопозиции." else "Wi-Fi: $ssid.")
+        }
+        FastIntent.InfoKind.WhereAmI -> whereAmI()
+        FastIntent.InfoKind.WhoCalled -> whoCalled()
+        FastIntent.InfoKind.LastSms -> lastSms()
+    }
+
+    @Suppress("MissingPermission")
+    private fun whereAmI(): Outcome? {
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION) && !granted(Manifest.permission.ACCESS_COARSE_LOCATION)) return null
+        val lm = context.getSystemService(android.location.LocationManager::class.java)
+        val loc = lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time } ?: return null
+        @Suppress("DEPRECATION")
+        val addr = runCatching { android.location.Geocoder(context, Locale.forLanguageTag("ru")).getFromLocation(loc.latitude, loc.longitude, 1)?.firstOrNull() }.getOrNull()
+        val line = addr?.getAddressLine(0) ?: "%.5f, %.5f".format(Locale.US, loc.latitude, loc.longitude)
+        return done("Ты здесь: $line.")
+    }
+
+    private fun whoCalled(): Outcome? {
+        if (!granted(Manifest.permission.READ_CALL_LOG)) return null
+        val rows = mutableListOf<String>()
+        context.contentResolver.query(android.provider.CallLog.Calls.CONTENT_URI,
+            arrayOf(android.provider.CallLog.Calls.CACHED_NAME, android.provider.CallLog.Calls.NUMBER, android.provider.CallLog.Calls.TYPE),
+            null, null, "${android.provider.CallLog.Calls.DATE} DESC")?.use { c ->
+            while (c.moveToNext() && rows.size < 3) {
+                val who = c.getString(0)?.takeIf { it.isNotBlank() } ?: c.getString(1) ?: continue
+                val type = when (c.getInt(2)) {
+                    android.provider.CallLog.Calls.MISSED_TYPE -> "пропущенный"
+                    android.provider.CallLog.Calls.OUTGOING_TYPE -> "исходящий"
+                    else -> "входящий"
+                }
+                rows += "$who ($type)"
+            }
+        }
+        return done(if (rows.isEmpty()) "Звонков не было." else "Последние: ${rows.joinToString(", ")}.")
+    }
+
+    private fun redial(): Outcome? {
+        if (!granted(Manifest.permission.READ_CALL_LOG) || !granted(Manifest.permission.CALL_PHONE)) return null
+        context.contentResolver.query(android.provider.CallLog.Calls.CONTENT_URI,
+            arrayOf(android.provider.CallLog.Calls.CACHED_NAME, android.provider.CallLog.Calls.NUMBER),
+            "${android.provider.CallLog.Calls.TYPE} != ${android.provider.CallLog.Calls.OUTGOING_TYPE}", null,
+            "${android.provider.CallLog.Calls.DATE} DESC")?.use { c ->
+            if (c.moveToFirst()) {
+                val number = c.getString(1) ?: return null
+                return dial(Contact(c.getString(0)?.takeIf { it.isNotBlank() } ?: number, number))
+            }
+        }
+        return done("Некому перезванивать.")
+    }
+
+    private fun lastSms(): Outcome? {
+        if (!granted(Manifest.permission.READ_SMS)) return null
+        context.contentResolver.query(Uri.parse("content://sms/inbox"), arrayOf("address", "body"), null, null, "date DESC")?.use { c ->
+            if (c.moveToFirst()) return done("От ${c.getString(0)}: ${c.getString(1).take(300)}")
+        }
+        return done("СМС нет.")
+    }
+
+    private fun lastPhoto(): Outcome? {
+        val perm = if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+        if (!granted(perm)) return null
+        context.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID),
+            null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
+            if (c.moveToFirst()) {
+                val uri = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
+                start(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                return done("Последнее фото.")
+            }
+        }
+        return done("Фото нет.")
+    }
+
+    private fun plural(n: Long, one: String, few: String, many: String): String {
+        val m10 = n % 10
+        val m100 = n % 100
+        return when {
+            m10 == 1L && m100 != 11L -> one
+            m10 in 2..4 && m100 !in 12..14 -> few
+            else -> many
+        }
+    }
 
     // ---- система ----
 
@@ -423,6 +573,10 @@ class FastCommands(private val context: Context) {
     private companion object {
         const val TAG = "MikaFast"
 
+        val UNIT_NAMES = mapOf("km" to "км", "m" to "м", "cm" to "см", "mi" to "миль", "ft" to "футов", "in" to "дюймов",
+            "kg" to "кг", "g" to "г", "lb" to "фунтов", "oz" to "унций", "l" to "л", "ml" to "мл", "gal" to "галлонов",
+            "c" to "°C", "f" to "°F")
+
         /** Как приложения называют голосом → подпись или пакет. */
         val appAliases = mapOf(
             "тг" to "org.telegram.messenger", "телега" to "org.telegram.messenger", "телеграм" to "Telegram", "телеграмм" to "Telegram",
@@ -448,6 +602,8 @@ class FastBrain(private val inner: DeskBrain, private val commands: FastCommands
     /** Ждём ответа на «кому именно?»; живёт до следующей реплики или [PENDING_MS]. */
     private var pending: FastCommands.Outcome.Ask? = null
     private var pendingAt = 0L
+    /** Последний быстрый ответ — для «повтори». */
+    private var lastSaid: String? = null
 
     override suspend fun reply(userText: String, ctx: ReplyContext) {
         pending?.takeIf { System.currentTimeMillis() - pendingAt < PENDING_MS }?.let { ask ->
@@ -460,8 +616,17 @@ class FastBrain(private val inner: DeskBrain, private val commands: FastCommands
             }
         }
         pending = null
+        // «на компе …» — сразу на компьютер; не его команда — модели (у неё те же компьютеры как инструменты)
+        com.wangzan101.mika.plus.pc.PcLink.target(userText)?.let { target ->
+            when (val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.wangzan101.mika.plus.pc.PcLink.send(commands.context, target) }) {
+                is com.wangzan101.mika.plus.pc.PcLink.Result.Done -> return say(userText, r.say, ctx)
+                is com.wangzan101.mika.plus.pc.PcLink.Result.Failed -> return say(userText, r.say, ctx)
+                com.wangzan101.mika.plus.pc.PcLink.Result.NotACommand -> return inner.reply(userText, ctx)
+            }
+        }
         val intent = runCatching { FastIntent.parse(userText) }
             .onFailure { Log.w("MikaFast", "fast intent parse failed", it) }.getOrNull()
+        if (intent == FastIntent.Repeat && lastSaid != null) return say(userText, lastSaid!!, ctx)
         when (val out = intent?.let(commands::run)) {
             null -> inner.reply(userText, ctx)
             is FastCommands.Outcome.Done -> say(userText, out.say, ctx)
@@ -475,6 +640,7 @@ class FastBrain(private val inner: DeskBrain, private val commands: FastCommands
     }
 
     private suspend fun say(userText: String, answer: String, ctx: ReplyContext) {
+        lastSaid = answer
         ctx.say(answer)
         inner.remember("[$userText → выполнено на телефоне] $answer")
     }
